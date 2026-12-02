@@ -271,8 +271,10 @@ export default function Payments() {
   const summaries = useMemo(() => {
     return new Map(players.map((player) => {
       const own = payments.filter((p) => p.player.id === player.id);
+      // Un cobro de varios meses guarda el primer mes en `period` y la lista en `notes`.
       const paidPeriods = new Set(
-        own.filter((p) => p.type === "monthly" && p.status === "approved").map((p) => p.period),
+        own.filter((p) => p.type === "monthly" && p.status === "approved")
+          .flatMap((p) => [p.period, ...(p.notes.match(/\b\d{4}-\d{2}\b/g) ?? [])]),
       );
       const schedule = buildSchedule(player.created_at.slice(0, 10), paidPeriods, now);
       const overdue = schedule.filter((s) => s.overdue);

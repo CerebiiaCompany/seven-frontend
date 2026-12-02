@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Card } from "@/components/ui/card";
@@ -14,7 +14,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { toast } from "@/hooks/use-toast";
 import {
   Trophy, TrendingUp, Calendar, MessageSquare, Bell, CreditCard,
-  Star, Target, Activity, ChevronRight, CheckCircle2, Clock, Plus, Trash2, Loader2, MapPin
+  Star, Target, Activity, ChevronRight, CheckCircle2, Clock, Plus, Trash2, Loader2, MapPin,
+  AlertTriangle, ExternalLink
 } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Area, AreaChart } from "recharts";
 import api from "@/lib/api";
@@ -72,6 +73,53 @@ function eventFullDate(iso: string) {
 }
 
 type Goal = { label: string; current: number; total: number };
+
+type PaymentState = "al_dia" | "pendiente" | "atrasado";
+
+/** Respuesta de GET /payments/me/status/ (reglas calculadas en el backend) */
+interface PaymentStatusDto {
+  state: PaymentState;
+  currency: string;
+  monthly_fee_in_cents: number;
+  amount_due_in_cents: number;
+  due_window_days: number;
+  due_periods: { period: string; due_date: string; overdue: boolean }[];
+  next_due: { period: string; due_date: string } | null;
+  last_payment: {
+    id: string; concept: string; period: string; amount_in_cents: number; paid_at: string | null;
+  } | null;
+}
+
+/** Cobro propio (GET /payments/me/) para el historial */
+interface OwnPaymentDto {
+  id: string;
+  concept: string;
+  period: string;
+  amount_in_cents: number;
+  status: "pending" | "approved" | "declined" | "voided" | "error";
+  status_display: string;
+  paid_at: string | null;
+  created_at: string;
+}
+
+const moneyFromCents = (cents: number) => `$${Math.round(cents / 100).toLocaleString("es-CO")}`;
+
+function paymentDate(value: string) {
+  const d = new Date(value.length === 10 ? `${value}T00:00:00` : value);
+  return d.toLocaleDateString("es-CO", { day: "numeric", month: "long", year: "numeric" });
+}
+
+function periodName(period: string) {
+  const [year, month] = period.split("-").map(Number);
+  if (!month) return period;
+  return new Date(year, month - 1, 1).toLocaleDateString("es-CO", { month: "long", year: "numeric" });
+}
+
+const PAYMENT_STATE_UI: Record<PaymentState, { label: string; box: string; text: string; icon: typeof CheckCircle2 }> = {
+  al_dia: { label: "Al día", box: "bg-primary/10 border-primary/20", text: "text-primary", icon: CheckCircle2 },
+  pendiente: { label: "Pendiente de pago", box: "bg-[hsl(var(--kpi-amber))]/10 border-[hsl(var(--kpi-amber))]/30", text: "text-[hsl(var(--kpi-amber))]", icon: Clock },
+  atrasado: { label: "Atrasado", box: "bg-destructive/10 border-destructive/30", text: "text-destructive", icon: AlertTriangle },
+};
 
 interface PlayerMatchStat {
   id: string;
@@ -142,6 +190,72 @@ export default function Family() {
       .finally(() => { if (!cancelled) setProfileLoading(false); });
     return () => { cancelled = true; };
   }, []);
+
+  // ---- estado de pago real (backend) ----
+  const [paymentStatus, setPaymentStatus] = useState<PaymentStatusDto | null>(null);
+  const [paymentStatusLoading, setPaymentStatusLoading] = useState(true);
+  const [paymentStatusError, setPaymentStatusError] = useState(false);
+  const [payingWompi, setPayingWompi] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [history, setHistory] = useState<OwnPaymentDto[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+
+  const loadPaymentStatus = useCallback(() => {
+    setPaymentStatusError(false);
+    return api.get<PaymentStatusDto>("/payments/me/status/")
+      .then(({ data }) => setPaymentStatus(data))
+      .catch((error) => {
+        // 404 = cuenta sin perfil de deportista: no hay estado de pago que mostrar
+        if (isAxiosError(error) && error.response?.status === 404) setPaymentStatus(null);
+        else setPaymentStatusError(true);
+      })
+      .finally(() => setPaymentStatusLoading(false));
+  }, []);
+
+  useEffect(() => {
+    loadPaymentStatus();
+    // Wompi vuelve a /family?id=<transacción>: refrescamos y limpiamos la URL.
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("id")) {
+      toast({ title: "Pago en proceso", description: "Wompi confirmará el pago en unos momentos." });
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+    // El checkout se abre en otra pestaña: al volver a esta, refrescamos el estado.
+    const onVisible = () => { if (document.visibilityState === "visible") loadPaymentStatus(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [loadPaymentStatus]);
+
+  const payWithWompi = async () => {
+    // Abrimos la pestaña antes del await para que el navegador no la bloquee.
+    const tab = window.open("", "_blank");
+    setPayingWompi(true);
+    try {
+      const { data } = await api.post<{ checkout_url: string }>("/payments/me/checkout/");
+      if (tab) {
+        tab.location.href = data.checkout_url;
+        toast({ title: "Se abrió Wompi en una nueva pestaña", description: "El pago se confirma automáticamente." });
+      } else {
+        window.location.href = data.checkout_url;
+      }
+    } catch (error) {
+      tab?.close();
+      const message = isAxiosError(error) && error.response?.data?.error?.message;
+      toast({ title: "No se pudo iniciar el pago", description: message || "Inténtalo de nuevo más tarde.", variant: "destructive" });
+      loadPaymentStatus();
+    } finally {
+      setPayingWompi(false);
+    }
+  };
+
+  const openHistory = () => {
+    setHistoryOpen(true);
+    setHistoryLoading(true);
+    api.get<OwnPaymentDto[]>("/payments/me/")
+      .then(({ data }) => setHistory(data))
+      .catch(() => setHistory([]))
+      .finally(() => setHistoryLoading(false));
+  };
 
   const [events, setEvents] = useState<TrainingEvent[]>([]);
   const [eventsLoading, setEventsLoading] = useState(false);
@@ -593,14 +707,70 @@ export default function Family() {
               <h3 className="font-semibold mb-3 flex items-center gap-2">
                 <CreditCard className="w-4 h-4 text-primary" /> Estado de pago
               </h3>
-              <div className="p-3 rounded-lg bg-primary/10 border border-primary/20">
-                <div className="flex items-center gap-2 mb-1">
-                  <CheckCircle2 className="w-4 h-4 text-primary" />
-                  <span className="text-sm font-semibold text-primary">Al día</span>
+              {paymentStatusLoading ? (
+                <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted-foreground">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> Cargando estado de pago...
                 </div>
-                <p className="text-xs text-muted-foreground">Próximo pago: 5 de Mayo • $180.000</p>
-              </div>
-              <Button className="w-full mt-3" size="sm">Ver historial</Button>
+              ) : paymentStatusError ? (
+                <p className="text-xs text-muted-foreground py-4 text-center">No se pudo cargar el estado de pago.</p>
+              ) : !paymentStatus ? (
+                <p className="text-xs text-muted-foreground py-4 text-center">Esta cuenta no tiene cobros asociados.</p>
+              ) : (() => {
+                const ui = PAYMENT_STATE_UI[paymentStatus.state];
+                const StateIcon = ui.icon;
+                const firstDue = paymentStatus.due_periods[0];
+                const months = paymentStatus.due_periods.length;
+                return (
+                  <>
+                    <div className={cn("p-3 rounded-lg border", ui.box)}>
+                      <div className="flex items-center gap-2 mb-1">
+                        <StateIcon className={cn("w-4 h-4", ui.text)} />
+                        <span className={cn("text-sm font-semibold", ui.text)}>{ui.label}</span>
+                      </div>
+                      {paymentStatus.state === "al_dia" ? (
+                        <p className="text-xs text-muted-foreground">
+                          {paymentStatus.next_due
+                            ? `Próximo pago: ${paymentDate(paymentStatus.next_due.due_date)} • ${moneyFromCents(paymentStatus.monthly_fee_in_cents)}`
+                            : "No tienes pagos pendientes."}
+                        </p>
+                      ) : (
+                        <div className="space-y-0.5 text-xs text-muted-foreground">
+                          <p>
+                            Valor a pagar:{" "}
+                            <span className="font-semibold text-foreground">{moneyFromCents(paymentStatus.amount_due_in_cents)}</span>
+                            {months > 1 && ` (${months} mensualidades)`}
+                          </p>
+                          {firstDue && (
+                            <p>
+                              {firstDue.overdue ? "Venció el" : "Vence el"} {paymentDate(firstDue.due_date)}
+                              {months === 1 && <> • {periodName(firstDue.period)}</>}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                      <p className="text-[11px] text-muted-foreground mt-1.5">
+                        Último pago:{" "}
+                        {paymentStatus.last_payment
+                          ? `${paymentStatus.last_payment.paid_at ? paymentDate(paymentStatus.last_payment.paid_at) : "—"} • ${moneyFromCents(paymentStatus.last_payment.amount_in_cents)}`
+                          : "sin pagos registrados"}
+                      </p>
+                    </div>
+                    {paymentStatus.state !== "al_dia" && paymentStatus.amount_due_in_cents > 0 && (
+                      <Button
+                        className="w-full mt-3 gap-2"
+                        size="sm"
+                        variant={paymentStatus.state === "atrasado" ? "destructive" : "default"}
+                        onClick={payWithWompi}
+                        disabled={payingWompi}
+                      >
+                        {payingWompi ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-4 h-4" />}
+                        Pagar con Wompi
+                      </Button>
+                    )}
+                  </>
+                );
+              })()}
+              <Button className="w-full mt-2" size="sm" variant="outline" onClick={openHistory}>Ver historial</Button>
             </Card>
 
             <Card className="p-5">
@@ -651,6 +821,45 @@ export default function Family() {
           </div>
         </div>
       </div>
+
+      {/* Payment history Dialog */}
+      <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Historial de pagos</DialogTitle>
+            <DialogDescription>Cobros registrados para el deportista.</DialogDescription>
+          </DialogHeader>
+          {historyLoading ? (
+            <div className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground">
+              <Loader2 className="w-4 h-4 animate-spin" /> Cargando historial...
+            </div>
+          ) : history.length === 0 ? (
+            <p className="text-sm text-muted-foreground text-center py-6">Aún no hay pagos registrados.</p>
+          ) : (
+            <div className="space-y-2 max-h-[60vh] overflow-y-auto">
+              {history.map((p) => (
+                <div key={p.id} className="flex items-center justify-between gap-3 p-3 rounded-lg border text-sm">
+                  <div className="min-w-0">
+                    <p className="font-medium truncate">{p.concept}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {paymentDate(p.paid_at || p.created_at)}
+                    </p>
+                  </div>
+                  <div className="text-right flex-shrink-0">
+                    <p className="font-semibold">{moneyFromCents(p.amount_in_cents)}</p>
+                    <Badge
+                      variant={p.status === "approved" ? "default" : p.status === "declined" || p.status === "error" ? "destructive" : "outline"}
+                      className="text-[10px] capitalize"
+                    >
+                      {p.status_display}
+                    </Badge>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Goal Dialog */}
       <Dialog open={goalOpen} onOpenChange={setGoalOpen}>
