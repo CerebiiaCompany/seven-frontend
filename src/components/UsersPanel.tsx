@@ -21,6 +21,7 @@ const ROLE_COLOR_VAR: Record<string, string> = {
   admin: "--kpi-red",
   aux_admin: "--kpi-amber",
   coach: "--kpi-blue",
+  psychologist: "--kpi-purple",
   player: "--kpi-green",
 };
 const roleColorVar = (role: string) => ROLE_COLOR_VAR[role] ?? "--primary";
@@ -74,10 +75,10 @@ const assignmentKey = (categoryId: string, groupId?: string | null) =>
 const emptyInvite = { first_name: "", last_name: "", email: "", phone_number: "", role: "" };
 
 // El registro público (`/auth/register/`) exige datos de deportista + acudiente
-// cuando role === "player" — esta pantalla invita a los otros tres roles
-// (entrenador, admin, aux. admin), no deportistas (esos se registran desde
+// cuando role === "player" — esta pantalla invita al resto de roles
+// (entrenador, psicólogo, admin, aux. admin), no deportistas (esos se registran desde
 // el flujo público con esos datos).
-const INVITABLE_ROLES = new Set(["coach", "admin", "aux_admin"]);
+const INVITABLE_ROLES = new Set(["coach", "psychologist", "admin", "aux_admin"]);
 
 const randomPassword = () => crypto.randomUUID().replace(/-/g, "").slice(0, 12);
 

@@ -17,6 +17,10 @@ import type { AuthUser } from "@/contexts/AuthContext";
  *                asistencia, rendimiento, squad builder); nada de
  *                Configuración, Pagos, Formularios, Contenido ni Portal
  *                Futbolista (mismo motivo que admin).
+ * - psychologist → únicamente Entrenadores (allí solo ve la metodología
+ *                psicológica; los entrenadores ven las otras tres, ver
+ *                `allowedMethodologiesFor` en `lib/exercises.ts`) y
+ *                Deportistas (solo lectura, para elegir a quién evaluar).
  * - aux_admin  → únicamente Pagos, Formularios y Contenido.
  * - player     → únicamente Portal Futbolista (también representa a los padres).
  *
@@ -31,6 +35,8 @@ const COACH_PATHS = new Set([
   "/", "/players", "/coaches", "/calendar", "/attendance", "/performance", "/gamification",
 ]);
 
+const PSYCHOLOGIST_PATHS = new Set(["/coaches", "/players"]);
+
 const AUX_ADMIN_PATHS = new Set(["/payments", "/forms", "/content"]);
 
 const PLAYER_PATHS = new Set([FAMILY_PATH]);
@@ -40,6 +46,7 @@ export function homePathFor(user: AuthUser | null): string {
   if (!user) return "/login";
   if (user.role === "admin" || user.role === "coach") return "/";
   if (user.role === "aux_admin") return "/payments";
+  if (user.role === "psychologist") return "/coaches";
   return FAMILY_PATH;
 }
 
@@ -55,6 +62,7 @@ export function canAccessPath(user: AuthUser | null, path: string): boolean {
   if (section === FAMILY_PATH) return user.role === "player";
   if (user.role === "admin") return true;
   if (user.role === "coach") return COACH_PATHS.has(section);
+  if (user.role === "psychologist") return PSYCHOLOGIST_PATHS.has(section);
   if (user.role === "aux_admin") return AUX_ADMIN_PATHS.has(section);
   return PLAYER_PATHS.has(section); // player
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
@@ -12,20 +12,35 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   UserCog, Plus, Search, BookOpen, Dumbbell,
   Clock, Users, ChevronRight, Target, Layers,
-  GraduationCap, Flame, Shield, UserPlus
+  GraduationCap, Flame, Shield, UserPlus, Brain, Copy
 } from "lucide-react";
 import api from "@/lib/api";
 import { toast } from "@/hooks/use-toast";
 import { UserAvatar } from "@/components/UserAvatar";
-import { ApiExercise, EXERCISE_CATEGORIES, INTENSITIES, categoryLabel, intensityLabel, intensityColor } from "@/lib/exercises";
+import { useAuth } from "@/contexts/AuthContext";
+import {
+  ApiExercise, EXERCISE_CATEGORIES, INTENSITIES, categoryLabel, intensityLabel, intensityColor,
+  allowedMethodologiesFor, staffRoleForMethodology,
+} from "@/lib/exercises";
 
+type StaffRole = "coach" | "psychologist";
+
+// Cuerpo técnico (`/api/v1/coaches/`): entrenadores y psicólogos, cada uno con su `role`.
 interface ApiCoach {
   id: string;
   full_name: string;
   email: string;
   photo: string | null;
+  role: StaffRole;
   categories: string[];
 }
+
+const STAFF_ROLE_LABEL: Record<StaffRole, string> = { coach: "Entrenador", psychologist: "Psicólogo" };
+const STAFF_ROLE_COLOR: Record<StaffRole, string> = { coach: "hsl(var(--primary))", psychologist: "hsl(var(--kpi-purple))" };
+
+const emptyStaffForm = { first_name: "", last_name: "", email: "", phone_number: "", role: "coach" as StaffRole };
+
+const randomPassword = () => crypto.randomUUID().replace(/-/g, "").slice(0, 12);
 
 interface MethodologyCoachInfo {
   id: string;
@@ -43,23 +58,31 @@ const methodologies = [
   { id: 4, name: "Competencia (Táctico)", phases: 4, category: "competencia_tactico", color: "hsl(var(--kpi-blue))", description: "Modelo de juego y competencia" },
 ];
 
-const emptyExerciseForm = {
+const emptyExerciseForm = (category: string = EXERCISE_CATEGORIES[0].value) => ({
   name: "",
-  category: EXERCISE_CATEGORIES[0].value,
+  category,
   intensity: INTENSITIES[0].value,
   duration_minutes: "",
   players: "",
   description: "",
-};
+});
 
 const Coaches = () => {
   const navigate = useNavigate();
-  const [coaches, setCoaches] = useState<ApiCoach[]>([]);
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
+  const isPsychologist = user?.role === "psychologist";
+  // Metodologías visibles para este rol: el psicólogo solo la psicológica,
+  // el entrenador las otras tres, el admin todas (misma regla que el backend).
+  const allowedMethodologies = useMemo(() => allowedMethodologiesFor(user?.role), [user?.role]);
+  const allowedExerciseCategories = EXERCISE_CATEGORIES.filter((c) => allowedMethodologies.includes(c.value));
+  const defaultExerciseCategory = allowedExerciseCategories[0]?.value ?? EXERCISE_CATEGORIES[0].value;
+  const [staff, setStaff] = useState<ApiCoach[]>([]);
   const [exercises, setExercises] = useState<ApiExercise[]>([]);
   const [search, setSearch] = useState("");
   const [showNewMethodology, setShowNewMethodology] = useState(false);
   const [showNewExercise, setShowNewExercise] = useState(false);
-  const [exerciseForm, setExerciseForm] = useState(emptyExerciseForm);
+  const [exerciseForm, setExerciseForm] = useState(() => emptyExerciseForm(defaultExerciseCategory));
   const [savingExercise, setSavingExercise] = useState(false);
   const [activeTab, setActiveTab] = useState("methodologies");
   // Entrenadores a cargo de cada metodología, por categoría (`/api/v1/methodology-coaches/`).
@@ -67,6 +90,17 @@ const Coaches = () => {
   const [assignDialogFor, setAssignDialogFor] = useState<string | null>(null);
   const [selectedCoachIds, setSelectedCoachIds] = useState<string[]>([]);
   const [savingAssignment, setSavingAssignment] = useState(false);
+  const [showNewStaff, setShowNewStaff] = useState(false);
+  const [staffForm, setStaffForm] = useState(emptyStaffForm);
+  const [savingStaff, setSavingStaff] = useState(false);
+  const [staffCredentials, setStaffCredentials] = useState<{ fullName: string; email: string; password: string; role: StaffRole } | null>(null);
+
+  const coaches = staff.filter((s) => s.role === "coach");
+  const psychologists = staff.filter((s) => s.role === "psychologist");
+  // Candidatos a cargo de la metodología abierta en el diálogo: psicólogos
+  // para la psicológica, entrenadores para las otras tres.
+  const assignRole: StaffRole = assignDialogFor ? (staffRoleForMethodology(assignDialogFor) as StaffRole) : "coach";
+  const assignCandidates = assignRole === "psychologist" ? psychologists : coaches;
 
   const loadExercises = useCallback(() => {
     return api
@@ -82,14 +116,60 @@ const Coaches = () => {
       .catch(() => { /* deja la lista vacía si falla */ });
   }, []);
 
-  useEffect(() => {
-    api
+  const loadStaff = useCallback(() => {
+    return api
       .get<ApiCoach[]>("/coaches/")
-      .then(({ data }) => setCoaches(data))
+      .then(({ data }) => setStaff(data))
       .catch(() => { /* deja la lista vacía si falla */ });
+  }, []);
+
+  useEffect(() => {
+    loadStaff();
     loadExercises();
     loadMethodologyCoaches();
-  }, [loadExercises, loadMethodologyCoaches]);
+  }, [loadStaff, loadExercises, loadMethodologyCoaches]);
+
+  const createStaff = async () => {
+    const { first_name, last_name, email, phone_number, role } = staffForm;
+    if (!first_name.trim() || !last_name.trim() || !email.trim() || !phone_number.trim()) {
+      toast({ title: "Completa todos los campos", variant: "destructive" });
+      return;
+    }
+    setSavingStaff(true);
+    const password = randomPassword();
+    try {
+      // Mismo flujo que "Configuración > Usuarios": cuenta con contraseña
+      // temporal que el usuario debe cambiar en su primer ingreso.
+      const { data } = await api.post("/auth/register/", {
+        first_name: first_name.trim(),
+        last_name: last_name.trim(),
+        email: email.trim(),
+        phone_number: phone_number.trim(),
+        role,
+        password,
+        password_confirm: password,
+      });
+      await loadStaff();
+      setShowNewStaff(false);
+      setStaffForm(emptyStaffForm);
+      setStaffCredentials({ fullName: data.full_name || `${first_name} ${last_name}`.trim(), email: data.email, password, role });
+      toast({ title: `${STAFF_ROLE_LABEL[role]} creado correctamente.` });
+    } catch (error) {
+      const detail = isAxiosError(error)
+        ? Object.values(error.response?.data?.error?.details ?? {})[0]?.[0]
+        : null;
+      toast({ title: typeof detail === "string" ? detail : "No se pudo crear la cuenta", variant: "destructive" });
+    } finally {
+      setSavingStaff(false);
+    }
+  };
+
+  const copyStaffCredentials = async () => {
+    if (!staffCredentials) return;
+    const text = `Bienvenido a Soccer Future.\n\nCorreo: ${staffCredentials.email}\nContraseña temporal: ${staffCredentials.password}\n\nInicia sesión y cambia tu contraseña cuando ingreses por primera vez.`;
+    await navigator.clipboard.writeText(text);
+    toast({ title: "Credenciales copiadas." });
+  };
 
   const openAssignDialog = (category: string) => {
     setAssignDialogFor(category);
@@ -112,9 +192,9 @@ const Coaches = () => {
       );
       setMethodologyCoaches((prev) => ({ ...prev, [data.methodology]: data.coaches }));
       setAssignDialogFor(null);
-      toast({ title: "Entrenadores actualizados" });
+      toast({ title: assignRole === "psychologist" ? "Psicólogos actualizados" : "Entrenadores actualizados" });
     } catch {
-      toast({ title: "No se pudieron guardar los entrenadores", variant: "destructive" });
+      toast({ title: "No se pudo guardar la asignación", variant: "destructive" });
     } finally {
       setSavingAssignment(false);
     }
@@ -137,7 +217,7 @@ const Coaches = () => {
       });
       await loadExercises();
       setShowNewExercise(false);
-      setExerciseForm(emptyExerciseForm);
+      setExerciseForm(emptyExerciseForm(defaultExerciseCategory));
       toast({ title: "Ejercicio creado" });
     } catch (error) {
       const detail = isAxiosError(error)
@@ -156,40 +236,76 @@ const Coaches = () => {
         <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-6">
           <div>
             <h1 className="text-2xl font-display font-bold text-foreground">Entrenadores</h1>
-            <p className="text-sm text-muted-foreground mt-1">Metodologías y ejercicios</p>
+            <p className="text-sm text-muted-foreground mt-1">
+              {isPsychologist ? "Metodología psicológica y ejercicios" : "Cuerpo técnico, metodologías y ejercicios"}
+            </p>
           </div>
-        </motion.div>
-
-        {/* Coach cards */}
-        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.05 }} className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
-          {coaches.length === 0 ? (
-            <p className="text-sm text-muted-foreground md:col-span-3">No hay entrenadores registrados todavía.</p>
-          ) : (
-            coaches.map((c) => (
-              <div key={c.id} className="glass-card p-5 flex items-start gap-4">
-                <UserAvatar
-                  photoUrl={c.photo}
-                  name={c.full_name}
-                  className="w-11 h-11 rounded-full text-sm text-primary-foreground"
-                  style={{ background: "hsl(var(--primary))" }}
-                />
-                <div className="flex-1 min-w-0">
-                  <p className="font-semibold text-sm text-foreground truncate">{c.full_name}</p>
-                  <p className="text-xs text-muted-foreground truncate">{c.email}</p>
-                  <div className="flex gap-1.5 mt-2 flex-wrap">
-                    {c.categories.length > 0 ? (
-                      c.categories.map((cat) => (
-                        <Badge key={cat} variant="secondary" className="text-[10px]">{cat}</Badge>
-                      ))
-                    ) : (
-                      <span className="text-[11px] text-muted-foreground">Sin categoría/grupo a cargo aún</span>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ))
+          {isAdmin && (
+            <Button size="sm" className="gap-1.5 text-xs w-full sm:w-auto" onClick={() => setShowNewStaff(true)}>
+              <UserPlus className="w-3.5 h-3.5" />Nuevo entrenador / psicólogo
+            </Button>
           )}
         </motion.div>
+
+        {/* Staff cards: entrenadores y psicólogos en secciones separadas */}
+        {([
+          { role: "coach" as StaffRole, title: "Entrenadores", icon: UserCog, items: coaches, empty: "No hay entrenadores registrados todavía." },
+          { role: "psychologist" as StaffRole, title: "Psicólogos", icon: Brain, items: psychologists, empty: "No hay psicólogos registrados todavía." },
+        ]).map((section, sectionIndex) => (
+          <motion.section
+            key={section.role}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ delay: 0.05 + sectionIndex * 0.05 }}
+            className="mb-6"
+            aria-label={section.title}
+          >
+            <div className="flex items-center gap-2 mb-3">
+              <section.icon className="w-4 h-4" style={{ color: STAFF_ROLE_COLOR[section.role] }} />
+              <h2 className="text-sm font-semibold text-foreground">{section.title}</h2>
+              <span className="text-xs text-muted-foreground">{section.items.length}</span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {section.items.length === 0 ? (
+                <p className="text-sm text-muted-foreground md:col-span-3">{section.empty}</p>
+              ) : (
+                section.items.map((c) => (
+                  <div key={c.id} className="glass-card p-5 flex items-start gap-4">
+                    <UserAvatar
+                      photoUrl={c.photo}
+                      name={c.full_name}
+                      className="w-11 h-11 rounded-full text-sm text-primary-foreground"
+                      style={{ background: STAFF_ROLE_COLOR[c.role] }}
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <p className="font-semibold text-sm text-foreground truncate">{c.full_name}</p>
+                        <span
+                          className="text-[10px] font-medium px-1.5 py-0.5 rounded-full flex-shrink-0"
+                          style={{ color: STAFF_ROLE_COLOR[c.role], background: `color-mix(in srgb, ${STAFF_ROLE_COLOR[c.role]} 15%, transparent)` }}
+                        >
+                          {STAFF_ROLE_LABEL[c.role]}
+                        </span>
+                      </div>
+                      <p className="text-xs text-muted-foreground truncate">{c.email}</p>
+                      {c.role === "coach" && (
+                        <div className="flex gap-1.5 mt-2 flex-wrap">
+                          {c.categories.length > 0 ? (
+                            c.categories.map((cat) => (
+                              <Badge key={cat} variant="secondary" className="text-[10px]">{cat}</Badge>
+                            ))
+                          ) : (
+                            <span className="text-[11px] text-muted-foreground">Sin categoría/grupo a cargo aún</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </motion.section>
+        ))}
 
         {/* Tabs */}
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-5">
@@ -214,7 +330,10 @@ const Coaches = () => {
               </Button>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {methodologies.filter((m) => m.name.toLowerCase().includes(search.toLowerCase())).map((m, i) => {
+              {methodologies
+                .filter((m) => allowedMethodologies.includes(m.category))
+                .filter((m) => m.name.toLowerCase().includes(search.toLowerCase()))
+                .map((m, i) => {
                 const assigned = methodologyCoaches[m.category] ?? [];
                 return (
                   <motion.div key={m.id} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }}
@@ -254,16 +373,20 @@ const Coaches = () => {
                           </span>
                         </div>
                       ) : (
-                        <span className="text-xs text-muted-foreground">Sin entrenador asignado</span>
+                        <span className="text-xs text-muted-foreground">
+                          {staffRoleForMethodology(m.category) === "psychologist" ? "Sin psicólogo asignado" : "Sin entrenador asignado"}
+                        </span>
                       )}
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        className="gap-1.5 text-xs flex-shrink-0"
-                        onClick={(e) => { e.stopPropagation(); openAssignDialog(m.category); }}
-                      >
-                        <UserPlus className="w-3.5 h-3.5" />{assigned.length > 0 ? "Editar" : "Asignar"}
-                      </Button>
+                      {isAdmin && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="gap-1.5 text-xs flex-shrink-0"
+                          onClick={(e) => { e.stopPropagation(); openAssignDialog(m.category); }}
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />{assigned.length > 0 ? "Editar" : "Asignar"}
+                        </Button>
+                      )}
                     </div>
                   </motion.div>
                 );
@@ -283,6 +406,7 @@ const Coaches = () => {
                 <p className="text-sm text-muted-foreground md:col-span-4">Todavía no hay ejercicios registrados.</p>
               )}
               {exercises
+                .filter((e) => allowedMethodologies.includes(e.category))
                 .filter((e) => e.name.toLowerCase().includes(search.toLowerCase()))
                 .map((e, i) => (
                 <motion.div key={e.id} initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} transition={{ delay: i * 0.03 }}
@@ -315,7 +439,7 @@ const Coaches = () => {
             <div><label className="text-xs font-medium text-foreground mb-1 block">Nombre</label><Input placeholder="Ej: Periodización Táctica Avanzada" /></div>
             <div><label className="text-xs font-medium text-foreground mb-1 block">Categoría</label>
               <select className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground">
-                <option>Técnica</option><option>Físico</option><option>Psicológico</option><option>Competencia (Táctico)</option>
+                {allowedExerciseCategories.map((c) => <option key={c.value}>{c.label}</option>)}
               </select>
             </div>
             <div><label className="text-xs font-medium text-foreground mb-1 block">Descripción</label><Textarea placeholder="Objetivos y enfoque de la metodología..." rows={3} /></div>
@@ -329,7 +453,7 @@ const Coaches = () => {
       </Dialog>
 
       {/* New Exercise Dialog */}
-      <Dialog open={showNewExercise} onOpenChange={(open) => { setShowNewExercise(open); if (!open) setExerciseForm(emptyExerciseForm); }}>
+      <Dialog open={showNewExercise} onOpenChange={(open) => { setShowNewExercise(open); if (!open) setExerciseForm(emptyExerciseForm(defaultExerciseCategory)); }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2"><Dumbbell className="w-5 h-5 text-primary" />Nuevo Ejercicio</DialogTitle>
@@ -352,7 +476,7 @@ const Coaches = () => {
                   value={exerciseForm.category}
                   onChange={(e) => setExerciseForm((f) => ({ ...f, category: e.target.value }))}
                 >
-                  {EXERCISE_CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+                  {allowedExerciseCategories.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
                 </select>
               </div>
               <div>
@@ -405,14 +529,18 @@ const Coaches = () => {
       <Dialog open={assignDialogFor !== null} onOpenChange={(open) => !open && setAssignDialogFor(null)}>
         <DialogContent className="sm:max-w-sm">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><UserPlus className="w-5 h-5 text-primary" />Asignar entrenadores</DialogTitle>
+            <DialogTitle className="flex items-center gap-2">
+              <UserPlus className="w-5 h-5 text-primary" />{assignRole === "psychologist" ? "Asignar psicólogos" : "Asignar entrenadores"}
+            </DialogTitle>
             <DialogDescription>Elige quiénes estarán a cargo de esta metodología (puedes elegir varios)</DialogDescription>
           </DialogHeader>
           <div className="space-y-1.5 pt-2">
-            {coaches.length === 0 ? (
-              <p className="text-sm text-muted-foreground py-4 text-center">No hay entrenadores registrados todavía.</p>
+            {assignCandidates.length === 0 ? (
+              <p className="text-sm text-muted-foreground py-4 text-center">
+                {assignRole === "psychologist" ? "No hay psicólogos registrados todavía." : "No hay entrenadores registrados todavía."}
+              </p>
             ) : (
-              coaches.map((c) => {
+              assignCandidates.map((c) => {
                 const checked = selectedCoachIds.includes(c.id);
                 return (
                   <button
@@ -434,7 +562,7 @@ const Coaches = () => {
                       photoUrl={c.photo}
                       name={c.full_name}
                       className="w-8 h-8 rounded-full text-xs text-primary-foreground flex-shrink-0"
-                      style={{ background: "hsl(var(--primary))" }}
+                      style={{ background: STAFF_ROLE_COLOR[c.role] }}
                     />
                     <div className="min-w-0">
                       <p className="text-sm text-foreground truncate">{c.full_name}</p>
@@ -444,12 +572,104 @@ const Coaches = () => {
                 );
               })
             )}
-            {coaches.length > 0 && (
+            {assignCandidates.length > 0 && (
               <Button className="w-full gap-2 mt-2" disabled={savingAssignment} onClick={saveMethodologyCoaches}>
                 {savingAssignment ? "Guardando..." : "Guardar"}
               </Button>
             )}
           </div>
+        </DialogContent>
+      </Dialog>
+      {/* New Coach / Psychologist Dialog (solo admin) */}
+      <Dialog open={showNewStaff} onOpenChange={(open) => { setShowNewStaff(open); if (!open) setStaffForm(emptyStaffForm); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><UserPlus className="w-5 h-5 text-primary" />Nuevo integrante del cuerpo técnico</DialogTitle>
+            <DialogDescription>Crea la cuenta con una contraseña temporal que podrás compartir.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 pt-2">
+            <div>
+              <label className="text-xs font-medium text-foreground mb-1 block">Perfil</label>
+              <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Perfil">
+                {(["coach", "psychologist"] as StaffRole[]).map((role) => {
+                  const active = staffForm.role === role;
+                  const Icon = role === "coach" ? UserCog : Brain;
+                  return (
+                    <button
+                      key={role}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => setStaffForm((f) => ({ ...f, role }))}
+                      className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm transition-colors ${
+                        active ? "border-primary/50 bg-primary/10 text-foreground" : "border-border text-muted-foreground hover:bg-accent/10"
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" style={{ color: STAFF_ROLE_COLOR[role] }} />{STAFF_ROLE_LABEL[role]}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-muted-foreground mt-1.5">
+                {staffForm.role === "psychologist"
+                  ? "Solo verá la metodología y las pruebas psicológicas."
+                  : "Verá las metodologías técnica, física y competencia (no la psicológica)."}
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-medium text-foreground mb-1 block">Nombre</label>
+                <Input value={staffForm.first_name} onChange={(e) => setStaffForm((f) => ({ ...f, first_name: e.target.value }))} />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-foreground mb-1 block">Apellido</label>
+                <Input value={staffForm.last_name} onChange={(e) => setStaffForm((f) => ({ ...f, last_name: e.target.value }))} />
+              </div>
+            </div>
+            <div>
+              <label className="text-xs font-medium text-foreground mb-1 block">Correo</label>
+              <Input type="email" value={staffForm.email} onChange={(e) => setStaffForm((f) => ({ ...f, email: e.target.value }))} />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-foreground mb-1 block">Teléfono</label>
+              <Input value={staffForm.phone_number} onChange={(e) => setStaffForm((f) => ({ ...f, phone_number: e.target.value }))} />
+            </div>
+            <Button className="w-full gap-2" disabled={savingStaff} onClick={createStaff}>
+              <Plus className="w-4 h-4" />{savingStaff ? "Creando..." : `Crear ${STAFF_ROLE_LABEL[staffForm.role].toLowerCase()}`}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Credenciales temporales del integrante recién creado */}
+      <Dialog open={!!staffCredentials} onOpenChange={(open) => { if (!open) setStaffCredentials(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{staffCredentials ? `${STAFF_ROLE_LABEL[staffCredentials.role]} creado correctamente` : ""}</DialogTitle>
+            <DialogDescription>Comparte estas credenciales para que pueda iniciar sesión. Deberá cambiar la contraseña al ingresar.</DialogDescription>
+          </DialogHeader>
+          {staffCredentials && (
+            <div className="space-y-4 pt-1">
+              <div>
+                <p className="text-xs text-muted-foreground">Nombre</p>
+                <p className="text-sm font-medium">{staffCredentials.fullName}</p>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">Correo electrónico</p>
+                <p className="text-sm font-medium">{staffCredentials.email}</p>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground mb-1">Contraseña temporal</p>
+                <Input readOnly value={staffCredentials.password} onFocus={(e) => e.target.select()} />
+              </div>
+              <Button className="w-full gap-2" onClick={copyStaffCredentials}>
+                <Copy className="w-4 h-4" /> Copiar credenciales
+              </Button>
+              <Button variant="ghost" className="w-full" onClick={() => setStaffCredentials(null)}>
+                Cerrar
+              </Button>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </DashboardLayout>

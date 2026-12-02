@@ -35,6 +35,7 @@ const ROLE_LABELS: Record<AuthUser["role"], string> = {
   admin: "Admin",
   aux_admin: "Aux. Admin",
   coach: "Entrenador",
+  psychologist: "Psicólogo",
   player: "Jugador",
 };
 
@@ -521,7 +522,7 @@ function AdminClubSettings() {
 /**
  * Admin → configuración completa del club.
  * Entrenador → su perfil + revisión de deportistas pendientes.
- * Jugador (también padres) / Aux. Admin → solo su perfil de solo lectura.
+ * Jugador (también padres) / Aux. Admin / Psicólogo → solo su perfil de solo lectura.
  */
 export default function SettingsPage() {
   const { user } = useAuth();
@@ -529,6 +530,6 @@ export default function SettingsPage() {
 
   if (user.role === "admin") return <AdminClubSettings />;
   if (user.role === "coach") return <CoachSettings user={user} />;
-  // player y aux_admin: solo su propio perfil, sin panel administrativo.
+  // player, aux_admin y psychologist: solo su propio perfil, sin panel administrativo.
   return <ProfileOnlySettings user={user} />;
 }

@@ -22,6 +22,25 @@ export const INTENSITIES = [
   { value: "alta", label: "Alta" },
 ];
 
+export const PSYCHOLOGICAL_CATEGORY = "psicologico";
+
+/**
+ * Metodologías que cada rol puede ver/usar — misma regla que
+ * `apps/trainings/methodology_access.py` en el backend: el psicólogo solo la
+ * psicológica, el entrenador las otras tres, el admin todas.
+ */
+export const allowedMethodologiesFor = (role: string | undefined): string[] => {
+  const all = EXERCISE_CATEGORIES.map((c) => c.value);
+  if (role === "admin") return all;
+  if (role === "psychologist") return [PSYCHOLOGICAL_CATEGORY];
+  if (role === "coach") return all.filter((c) => c !== PSYCHOLOGICAL_CATEGORY);
+  return [];
+};
+
+/** Rol del cuerpo técnico que puede quedar a cargo de una metodología. */
+export const staffRoleForMethodology = (category: string) =>
+  category === PSYCHOLOGICAL_CATEGORY ? "psychologist" : "coach";
+
 export const categoryLabel = (value: string) => EXERCISE_CATEGORIES.find((c) => c.value === value)?.label ?? value;
 export const intensityLabel = (value: string) => INTENSITIES.find((i) => i.value === value)?.label ?? value;
 

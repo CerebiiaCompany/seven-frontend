@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Navigate, useNavigate, useParams } from "react-router-dom";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { motion } from "framer-motion";
@@ -14,7 +14,8 @@ import { RadarChart, Radar, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Responsi
 import api from "@/lib/api";
 import { toast } from "@/hooks/use-toast";
 import { UserAvatar } from "@/components/UserAvatar";
-import { ApiExercise, categoryColor, categoryLabel, intensityLabel, intensityColor } from "@/lib/exercises";
+import { useAuth } from "@/contexts/AuthContext";
+import { ApiExercise, allowedMethodologiesFor, categoryColor, categoryLabel, intensityLabel, intensityColor } from "@/lib/exercises";
 
 interface NamedRef {
   id: string;
@@ -418,6 +419,13 @@ const MethodologyExercises = () => {
     setExercises([]);
     setRoster([]);
   };
+
+  // Cada rol solo entra a sus metodologías (psicólogo → psicológica,
+  // entrenador → las otras tres); el backend aplica la misma regla.
+  const { user } = useAuth();
+  if (!allowedMethodologiesFor(user?.role).includes(category ?? "")) {
+    return <Navigate to="/coaches" replace />;
+  }
 
   if (!confirmed) {
     const color = categoryColor(category ?? "");

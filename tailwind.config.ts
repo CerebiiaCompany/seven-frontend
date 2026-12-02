@@ -64,6 +64,7 @@ export default {
           blue: "hsl(var(--kpi-blue))",
           amber: "hsl(var(--kpi-amber))",
           red: "hsl(var(--kpi-red))",
+          purple: "hsl(var(--kpi-purple))",
         },
       },
       borderRadius: {
