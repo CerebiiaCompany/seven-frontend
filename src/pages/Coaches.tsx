@@ -16,7 +16,9 @@ import {
 } from "lucide-react";
 import api from "@/lib/api";
 import { toast } from "@/hooks/use-toast";
+import { toast as notify } from "sonner";
 import { UserAvatar } from "@/components/UserAvatar";
+import { AssignMethodologyStaffDialog } from "@/components/AssignMethodologyStaffDialog";
 import { useAuth } from "@/contexts/AuthContext";
 import {
   ApiExercise, EXERCISE_CATEGORIES, INTENSITIES, categoryLabel, intensityLabel, intensityColor,
@@ -188,11 +190,13 @@ const Coaches = () => {
     try {
       const { data } = await api.put<{ methodology: string; coaches: MethodologyCoachInfo[] }>(
         `/methodology-coaches/${assignDialogFor}/`,
-        { coach_ids: selectedCoachIds }
+        // Solo personal elegible: descarta asignaciones antiguas de otro rol
+        // (el backend responde 400 si se envían).
+        { coach_ids: selectedCoachIds.filter((id) => assignCandidates.some((c) => c.id === id)) }
       );
       setMethodologyCoaches((prev) => ({ ...prev, [data.methodology]: data.coaches }));
       setAssignDialogFor(null);
-      toast({ title: assignRole === "psychologist" ? "Psicólogos actualizados" : "Entrenadores actualizados" });
+      notify.success("Asignación actualizada");
     } catch {
       toast({ title: "No se pudo guardar la asignación", variant: "destructive" });
     } finally {
@@ -340,53 +344,49 @@ const Coaches = () => {
                     onClick={() => navigate(`/coaches/methodologies/${m.category}`)}
                     className="glass-card p-5 h-full flex flex-col hover:shadow-md transition-shadow cursor-pointer group">
                     <div className="flex items-start justify-between mb-3">
-                      <Target className="w-5 h-5" style={{ color: m.color }} />
-                      <span className="text-xs font-medium text-muted-foreground">{categoryLabel(m.category)}</span>
+                      <div className="w-9 h-9 rounded-lg flex items-center justify-center" style={{ background: `color-mix(in srgb, ${m.color} 12%, transparent)` }}>
+                        <Target className="w-4 h-4" style={{ color: m.color }} />
+                      </div>
+                      <Badge variant="secondary" className="text-[10px]">{categoryLabel(m.category)}</Badge>
                     </div>
-                    <h3 className="font-semibold text-base text-foreground group-hover:text-primary transition-colors">{m.name}</h3>
-                    <p className="text-xs text-muted-foreground mt-1 mb-4">{m.description}</p>
-                    <div className="flex gap-4 text-[11px] text-muted-foreground mb-4">
+                    <h3 className="font-semibold text-sm text-foreground mb-1 group-hover:text-primary transition-colors">{m.name}</h3>
+                    <p className="text-xs text-muted-foreground mb-3">{m.description}</p>
+                    <div className="flex gap-4 text-[11px] text-muted-foreground">
                       <span className="flex items-center gap-1"><Layers className="w-3 h-3" />{m.phases} fases</span>
                       <span className="flex items-center gap-1"><Dumbbell className="w-3 h-3" />{exercises.filter((e) => e.category === m.category).length} ejercicios</span>
                     </div>
-                    <div className="flex items-center justify-between gap-3 pt-3 mt-auto border-t border-border">
-                      {assigned.length > 0 ? (
-                        <div className="flex items-center gap-2 min-w-0">
-                          <div className="flex -space-x-2 flex-shrink-0">
-                            {assigned.slice(0, 3).map((c) => (
-                              <UserAvatar
-                                key={c.id}
-                                photoUrl={c.photo}
-                                name={c.full_name}
-                                className="w-6 h-6 rounded-full text-[9px] text-primary-foreground ring-2 ring-card"
-                                style={{ background: "hsl(var(--primary))" }}
-                              />
-                            ))}
-                            {assigned.length > 3 && (
-                              <div className="w-6 h-6 rounded-full bg-muted text-[9px] text-muted-foreground flex items-center justify-center ring-2 ring-card">
-                                +{assigned.length - 3}
-                              </div>
-                            )}
-                          </div>
-                          <span className="text-xs text-foreground truncate">
-                            {assigned.map((c) => c.full_name.split(" ")[0]).join(", ")}
-                          </span>
+                    <div className="mt-auto pt-3">
+                      <div className="pt-3 border-t border-border/60 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                          {assigned.length === 0 ? (
+                            <span className="text-[11px] text-muted-foreground">
+                              {staffRoleForMethodology(m.category) === "psychologist" ? "Sin psicólogo asignado" : "Sin entrenador asignado"}
+                            </span>
+                          ) : (
+                            assigned.map((c) => (
+                              <span key={c.id} className="flex items-center gap-1 text-[11px] text-foreground" title={c.full_name}>
+                                <UserAvatar
+                                  photoUrl={c.photo}
+                                  name={c.full_name}
+                                  className="w-5 h-5 rounded-full text-[9px] font-bold text-primary-foreground"
+                                  style={{ background: "hsl(var(--primary))" }}
+                                />
+                                {c.full_name.split(" ")[0]}
+                              </span>
+                            ))
+                          )}
                         </div>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">
-                          {staffRoleForMethodology(m.category) === "psychologist" ? "Sin psicólogo asignado" : "Sin entrenador asignado"}
-                        </span>
-                      )}
-                      {isAdmin && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          className="gap-1.5 text-xs flex-shrink-0"
-                          onClick={(e) => { e.stopPropagation(); openAssignDialog(m.category); }}
-                        >
-                          <UserPlus className="w-3.5 h-3.5" />{assigned.length > 0 ? "Editar" : "Asignar"}
-                        </Button>
-                      )}
+                        {isAdmin && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-[11px] gap-1 flex-shrink-0"
+                            onClick={(e) => { e.stopPropagation(); openAssignDialog(m.category); }}
+                          >
+                            <UserCog className="w-3 h-3" />Asignar
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   </motion.div>
                 );
@@ -525,61 +525,18 @@ const Coaches = () => {
         </DialogContent>
       </Dialog>
 
-      {/* Assign Coaches to Methodology Dialog */}
-      <Dialog open={assignDialogFor !== null} onOpenChange={(open) => !open && setAssignDialogFor(null)}>
-        <DialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <UserPlus className="w-5 h-5 text-primary" />{assignRole === "psychologist" ? "Asignar psicólogos" : "Asignar entrenadores"}
-            </DialogTitle>
-            <DialogDescription>Elige quiénes estarán a cargo de esta metodología (puedes elegir varios)</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-1.5 pt-2">
-            {assignCandidates.length === 0 ? (
-              <p className="text-sm text-muted-foreground py-4 text-center">
-                {assignRole === "psychologist" ? "No hay psicólogos registrados todavía." : "No hay entrenadores registrados todavía."}
-              </p>
-            ) : (
-              assignCandidates.map((c) => {
-                const checked = selectedCoachIds.includes(c.id);
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => toggleSelectedCoach(c.id)}
-                    className={`w-full flex items-center gap-3 p-2.5 rounded-lg border transition-colors text-left ${
-                      checked ? "border-primary/40 bg-primary/10" : "border-border hover:bg-accent/10"
-                    }`}
-                  >
-                    <div
-                      className={`w-4 h-4 rounded flex-shrink-0 border flex items-center justify-center ${
-                        checked ? "bg-primary border-primary" : "border-border"
-                      }`}
-                    >
-                      {checked && <div className="w-2 h-2 rounded-sm bg-primary-foreground" />}
-                    </div>
-                    <UserAvatar
-                      photoUrl={c.photo}
-                      name={c.full_name}
-                      className="w-8 h-8 rounded-full text-xs text-primary-foreground flex-shrink-0"
-                      style={{ background: STAFF_ROLE_COLOR[c.role] }}
-                    />
-                    <div className="min-w-0">
-                      <p className="text-sm text-foreground truncate">{c.full_name}</p>
-                      <p className="text-xs text-muted-foreground truncate">{c.email}</p>
-                    </div>
-                  </button>
-                );
-              })
-            )}
-            {assignCandidates.length > 0 && (
-              <Button className="w-full gap-2 mt-2" disabled={savingAssignment} onClick={saveMethodologyCoaches}>
-                {savingAssignment ? "Guardando..." : "Guardar"}
-              </Button>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
+      {/* Assign Coaches to Methodology Dialog (solo admin) */}
+      <AssignMethodologyStaffDialog
+        open={assignDialogFor !== null}
+        onOpenChange={(open) => { if (!open) setAssignDialogFor(null); }}
+        methodologyName={methodologies.find((m) => m.category === assignDialogFor)?.name ?? ""}
+        role={assignRole}
+        candidates={assignCandidates}
+        selectedIds={selectedCoachIds}
+        onToggle={toggleSelectedCoach}
+        onSave={saveMethodologyCoaches}
+        saving={savingAssignment}
+      />
       {/* New Coach / Psychologist Dialog (solo admin) */}
       <Dialog open={showNewStaff} onOpenChange={(open) => { setShowNewStaff(open); if (!open) setStaffForm(emptyStaffForm); }}>
         <DialogContent className="sm:max-w-md">
