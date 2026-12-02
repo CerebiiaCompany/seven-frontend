@@ -22,7 +22,7 @@ import { AssignMethodologyStaffDialog } from "@/components/AssignMethodologyStaf
 import { useAuth } from "@/contexts/AuthContext";
 import {
   ApiExercise, EXERCISE_CATEGORIES, INTENSITIES, categoryLabel, intensityLabel, intensityColor,
-  allowedMethodologiesFor, staffRoleForMethodology,
+  PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor, staffRoleForMethodology,
 } from "@/lib/exercises";
 
 type StaffRole = "coach" | "psychologist";
@@ -78,7 +78,12 @@ const Coaches = () => {
   // el entrenador las otras tres, el admin todas (misma regla que el backend).
   const allowedMethodologies = useMemo(() => allowedMethodologiesFor(user?.role), [user?.role]);
   const allowedExerciseCategories = EXERCISE_CATEGORIES.filter((c) => allowedMethodologies.includes(c.value));
-  const defaultExerciseCategory = allowedExerciseCategories[0]?.value ?? EXERCISE_CATEGORIES[0].value;
+  // La metodología psicológica tiene una batería fija de 4 pruebas (TEP +
+  // habilidades cognitivas): no se crean ejercicios psicológicos (el backend
+  // lo rechaza), así que no se ofrece en "Nuevo Ejercicio".
+  const creatableExerciseCategories = allowedExerciseCategories.filter((c) => c.value !== PSYCHOLOGICAL_CATEGORY);
+  const canCreateExercises = creatableExerciseCategories.length > 0;
+  const defaultExerciseCategory = creatableExerciseCategories[0]?.value ?? EXERCISE_CATEGORIES[0].value;
   const [staff, setStaff] = useState<ApiCoach[]>([]);
   const [exercises, setExercises] = useState<ApiExercise[]>([]);
   const [search, setSearch] = useState("");
@@ -241,7 +246,7 @@ const Coaches = () => {
           <div>
             <h1 className="text-2xl font-display font-bold text-foreground">Entrenadores</h1>
             <p className="text-sm text-muted-foreground mt-1">
-              {isPsychologist ? "Metodología psicológica y ejercicios" : "Cuerpo técnico, metodologías y ejercicios"}
+              {isPsychologist ? "Metodología psicológica y sus pruebas" : "Cuerpo técnico, metodologías y ejercicios"}
             </p>
           </div>
           {isAdmin && (
@@ -353,7 +358,7 @@ const Coaches = () => {
                     <p className="text-xs text-muted-foreground mb-3">{m.description}</p>
                     <div className="flex gap-4 text-[11px] text-muted-foreground">
                       <span className="flex items-center gap-1"><Layers className="w-3 h-3" />{m.phases} fases</span>
-                      <span className="flex items-center gap-1"><Dumbbell className="w-3 h-3" />{exercises.filter((e) => e.category === m.category).length} ejercicios</span>
+                      <span className="flex items-center gap-1"><Dumbbell className="w-3 h-3" />{exercises.filter((e) => e.category === m.category).length}{" "}{m.category === PSYCHOLOGICAL_CATEGORY ? "pruebas" : "ejercicios"}</span>
                     </div>
                     <div className="mt-auto pt-3">
                       <div className="pt-3 border-t border-border/60 flex items-center justify-between gap-2">
@@ -396,11 +401,13 @@ const Coaches = () => {
 
           {/* Exercises */}
           <TabsContent value="exercises">
-            <div className="flex justify-end mb-4">
-              <Button size="sm" className="gap-1.5 text-xs" onClick={() => setShowNewExercise(true)}>
-                <Plus className="w-3.5 h-3.5" />Nuevo Ejercicio
-              </Button>
-            </div>
+            {canCreateExercises && (
+              <div className="flex justify-end mb-4">
+                <Button size="sm" className="gap-1.5 text-xs" onClick={() => setShowNewExercise(true)}>
+                  <Plus className="w-3.5 h-3.5" />Nuevo Ejercicio
+                </Button>
+              </div>
+            )}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
               {exercises.length === 0 && (
                 <p className="text-sm text-muted-foreground md:col-span-4">Todavía no hay ejercicios registrados.</p>
@@ -476,7 +483,7 @@ const Coaches = () => {
                   value={exerciseForm.category}
                   onChange={(e) => setExerciseForm((f) => ({ ...f, category: e.target.value }))}
                 >
-                  {allowedExerciseCategories.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+                  {creatableExerciseCategories.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
                 </select>
               </div>
               <div>

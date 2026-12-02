@@ -15,6 +15,9 @@ import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { UserAvatar } from "@/components/UserAvatar";
 import { toast } from "@/hooks/use-toast";
+import { useAuth } from "@/contexts/AuthContext";
+import { PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor } from "@/lib/exercises";
+import { PsychologicalSummary } from "@/components/PsychologicalTests";
 
 type PlayerVideo = { id: string; name: string; url: string; createdAt: string };
 
@@ -54,6 +57,9 @@ const PlayerProfile = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
+  const { user } = useAuth();
+  // Solo psicólogo y admin ven resultados psicológicos; nunca los entrenadores.
+  const canSeePsychology = allowedMethodologiesFor(user?.role).includes(PSYCHOLOGICAL_CATEGORY);
   const canonicalizedSlug = useRef<string | null>(null);
   // Se muestra de inmediato lo que haya en caché (si se llegó desde el
   // listado) y se reemplaza en cuanto responde el backend, para que un
@@ -252,6 +258,12 @@ const PlayerProfile = () => {
             </ResponsiveContainer>
           </motion.div>
         </div>
+
+        {canSeePsychology && real?.id && (
+          <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.28 }} className="mb-6">
+            <PsychologicalSummary playerId={real.id} />
+          </motion.div>
+        )}
 
         {/* Observations */}
         <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3 }} className="glass-card p-5">

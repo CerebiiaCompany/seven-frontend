@@ -15,7 +15,8 @@ import api from "@/lib/api";
 import { toast } from "@/hooks/use-toast";
 import { UserAvatar } from "@/components/UserAvatar";
 import { useAuth } from "@/contexts/AuthContext";
-import { ApiExercise, allowedMethodologiesFor, categoryColor, categoryLabel, intensityLabel, intensityColor } from "@/lib/exercises";
+import { PsychologicalTestPanel } from "@/components/PsychologicalTests";
+import { ApiExercise, PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor, categoryColor, categoryLabel, intensityLabel, intensityColor } from "@/lib/exercises";
 
 interface NamedRef {
   id: string;
@@ -448,7 +449,9 @@ const MethodologyExercises = () => {
                 <div className="min-w-0">
                   <h1 className="text-xl sm:text-2xl font-display font-bold text-foreground truncate">{categoryLabel(category ?? "")}</h1>
                   <p className="text-xs sm:text-sm text-muted-foreground">
-                    Selecciona la categoría y el grupo para ver sus ejercicios y calificarlos
+                    {category === PSYCHOLOGICAL_CATEGORY
+                      ? "Selecciona la categoría y el grupo para registrar las pruebas psicológicas"
+                      : "Selecciona la categoría y el grupo para ver sus ejercicios y calificarlos"}
                   </p>
                 </div>
               </div>
@@ -521,6 +524,13 @@ const MethodologyExercises = () => {
         {category === "fisico" ? (
           <PhysicalTestPanel
             methodology={category}
+            roster={roster}
+            rosterLoading={rosterLoading}
+            categoryId={categoryId}
+            groupId={groupId}
+          />
+        ) : category === PSYCHOLOGICAL_CATEGORY ? (
+          <PsychologicalTestPanel
             roster={roster}
             rosterLoading={rosterLoading}
             categoryId={categoryId}
