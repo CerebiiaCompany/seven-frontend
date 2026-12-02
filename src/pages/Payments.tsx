@@ -6,13 +6,14 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   AlertTriangle, CheckCircle2, CreditCard, DollarSign, ExternalLink,
-  FileDown, GraduationCap, History, Loader2, Plus, RefreshCw,
+  FileDown, GraduationCap, History, Loader2, Mail, MessageSquare, Plus,
   Search, Send, Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -94,6 +95,16 @@ interface CheckoutData {
   redirect_url: string;
   checkout_url: string;
 }
+
+interface NotifyResult {
+  total: number;
+  queued: number;
+  skipped: number;
+  failed: number;
+}
+
+const DEFAULT_NOTIFY_MESSAGE =
+  "Hola {acudiente}, te recordamos que {deportista} tiene un saldo pendiente de {saldo} con Seven Soccer Club. ¡Gracias!";
 
 interface ScheduleItem {
   period: string;
@@ -223,6 +234,10 @@ export default function Payments() {
   });
   const [customLoading, setCustomLoading] = useState(false);
 
+  const [notifyTarget, setNotifyTarget] = useState<{ ids: string[] } | null>(null);
+  const [notifyMessage, setNotifyMessage] = useState("");
+  const [notifyLoading, setNotifyLoading] = useState(false);
+
   // ---- carga inicial ----
   useEffect(() => {
     api.get<{ results?: ApiPlayer[]; data?: ApiPlayer[] } | ApiPlayer[]>(
@@ -251,17 +266,6 @@ export default function Payments() {
       .catch(() => toast.error("No se pudieron cargar los pagos"))
       .finally(() => setLoadingPayments(false));
   }, []);
-
-  const refreshPayments = () => {
-    setLoadingPayments(true);
-    api.get<{ results?: Payment[] } | Payment[]>("/payments/?page_size=500")
-      .then((res) => {
-        const raw = res.data;
-        setPayments(Array.isArray(raw) ? raw : (raw as { results?: Payment[] }).results ?? []);
-      })
-      .catch(() => toast.error("Error al actualizar pagos"))
-      .finally(() => setLoadingPayments(false));
-  };
 
   // ---- resúmenes por jugador ----
   const summaries = useMemo(() => {
@@ -448,6 +452,49 @@ export default function Payments() {
       "historial-pagos.csv",
     );
 
+  // ---- notificaciones (correo; SMS sin proveedor configurado) ----
+  const overduePlayers = players.filter((p) => summaryOf(p.id)?.state === "mora");
+
+  const openNotify = (ids: string[]) => {
+    if (!ids.length) {
+      toast.error("No hay destinatarios");
+      return;
+    }
+    setNotifyTarget({ ids });
+    setNotifyMessage(DEFAULT_NOTIFY_MESSAGE);
+  };
+
+  const sendNotification = async () => {
+    if (!notifyTarget) return;
+    if (!notifyMessage.trim()) {
+      toast.error("Escribe un mensaje");
+      return;
+    }
+    setNotifyLoading(true);
+    try {
+      const { data } = await api.post<NotifyResult>("/payments/notify/", {
+        message: notifyMessage,
+        recipients: notifyTarget.ids.map((id) => ({
+          player_id: id,
+          balance: Math.round(summaryOf(id)?.debt ?? 0),
+        })),
+      });
+      const details = [
+        `${data.queued} correo(s) en cola de envío`,
+        data.skipped ? `${data.skipped} omitido(s) sin correo` : "",
+        data.failed ? `${data.failed} fallido(s)` : "",
+      ].filter(Boolean).join(" · ");
+      if (data.queued > 0) toast.success("Notificación procesada", { description: details });
+      else toast.error("No se envió ninguna notificación", { description: details });
+      setNotifyTarget(null);
+      setSelectedIds([]);
+    } catch {
+      toast.error("No se pudo enviar la notificación");
+    } finally {
+      setNotifyLoading(false);
+    }
+  };
+
   const toggleSelect = (id: string) =>
     setSelectedIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
 
@@ -484,9 +531,11 @@ export default function Payments() {
         </Select>
       </div>
       <div className="flex gap-2 lg:ml-auto">
-        <Button variant="outline" size="sm" className="gap-2" onClick={refreshPayments} disabled={loadingPayments}>
-          <RefreshCw className={`w-4 h-4 ${loadingPayments ? "animate-spin" : ""}`} />
-          Actualizar
+        <Button
+          variant="outline" size="sm" className="gap-2"
+          onClick={() => openNotify(selectedIds.length ? selectedIds : filteredPlayers.map((p) => p.id))}
+        >
+          <Send className="w-4 h-4" />Notificar{selectedIds.length ? ` (${selectedIds.length})` : ""}
         </Button>
         <Button variant="outline" size="sm" className="gap-2" onClick={exportPlayers}>
           <FileDown className="w-4 h-4" />Exportar
@@ -556,6 +605,9 @@ export default function Payments() {
                     <p className="font-semibold text-sm">{overdueCount} deportistas con mensualidades en mora</p>
                     <p className="text-xs text-muted-foreground">Total adeudado: {money(totalDebt)}</p>
                   </div>
+                  <Button variant="destructive" size="sm" className="gap-2" onClick={() => openNotify(overduePlayers.map((p) => p.id))}>
+                    <Send className="w-3.5 h-3.5" /> Notificar morosos
+                  </Button>
                 </div>
               </Card>
             )}
@@ -636,6 +688,13 @@ export default function Payments() {
                                     onClick={() => setHistoryPlayer(player)}
                                   >
                                     <History className="w-4 h-4" />
+                                  </Button>
+                                  <Button
+                                    variant="ghost" size="sm"
+                                    aria-label={`Notificar a ${player.full_name}`}
+                                    onClick={() => openNotify([player.id])}
+                                  >
+                                    <Send className="w-4 h-4" />
                                   </Button>
                                   <Button size="sm" className="ml-1" onClick={() => openPayment(player)}>
                                     Cobrar
@@ -1051,6 +1110,45 @@ export default function Payments() {
                 ? <Loader2 className="w-4 h-4 animate-spin" />
                 : <CreditCard className="w-4 h-4" />}
               Crear cobro
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── DIÁLOGO: notificación ── */}
+      <Dialog open={!!notifyTarget} onOpenChange={(open) => !open && setNotifyTarget(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Enviar notificación</DialogTitle>
+            <DialogDescription>
+              {notifyTarget?.ids.length} destinatario(s)
+              {notifyTarget?.ids.length === 1 ? ` · ${players.find((p) => p.id === notifyTarget.ids[0])?.full_name ?? ""}` : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-1">
+              <div className="flex gap-4">
+                <label className="flex items-center gap-2 text-sm text-muted-foreground cursor-not-allowed">
+                  <Checkbox checked={false} disabled aria-label="SMS no disponible" />
+                  <MessageSquare className="w-4 h-4" />SMS
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                  <Checkbox checked disabled aria-label="Correo" />
+                  <Mail className="w-4 h-4" />Correo
+                </label>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                SMS no disponible: falta configurar un proveedor de SMS. Se envía solo por correo al acudiente.
+              </p>
+            </div>
+            <div>
+              <Label>Mensaje</Label>
+              <Textarea rows={5} value={notifyMessage} onChange={(e) => setNotifyMessage(e.target.value)} />
+              <p className="text-xs text-muted-foreground mt-1">Usa {"{acudiente}"}, {"{deportista}"} y {"{saldo}"}.</p>
+            </div>
+            <Button className="w-full gap-2" onClick={sendNotification} disabled={notifyLoading}>
+              {notifyLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+              Enviar
             </Button>
           </div>
         </DialogContent>
