@@ -8,7 +8,6 @@ import {
 import { useAuth } from "@/contexts/AuthContext";
 import { filterNavSections, findActiveNavPath } from "@/lib/access";
 import { confirmNavigation } from "@/lib/navigation-guard";
-import { ClubBrandMark } from "@/components/ClubBrandMark";
 
 export const navSections = [
   {
@@ -125,7 +124,7 @@ export function SidebarNav({ collapsed = false, onNavigate }: SidebarContentProp
 export function SidebarBrand({ collapsed = false }: { collapsed?: boolean }) {
   return (
     <div className="flex items-center gap-3 px-4 h-16 border-b" style={{ borderColor: "hsl(var(--sidebar-border))" }}>
-      <ClubBrandMark className="w-11 h-11" textClassName="text-xs" />
+      <img src="/icon.png" alt="Soccer Future" className="w-11 h-11 flex-shrink-0 object-contain" />
       {!collapsed && (
         <div className="min-w-0">
           <p className="text-sm font-display font-bold text-foreground">Soccer Future</p>
