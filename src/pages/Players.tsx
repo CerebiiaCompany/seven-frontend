@@ -43,6 +43,50 @@ export interface Player {
   city?: string;
   photo?: string | null;
   positionHistory?: PositionEntry[];
+  // Ficha completa de inscripción: solo viene de `fetchPlayer` (detalle) y
+  // nunca se guarda en la caché local, porque incluye datos sensibles.
+  details?: PlayerDetails;
+}
+
+// Todos los datos capturados en el registro del deportista (ver
+// `UserRegisterSerializer` en el backend) más el estado de revisión.
+export interface PlayerDetails {
+  fullName: string;
+  email: string;
+  phoneNumber: string;
+  photo: string | null;
+  birthDate: string | null;
+  sex: string;
+  documentType: string;
+  documentId: string;
+  city: string;
+  address: string;
+  weightKg: string | null;
+  heightCm: string | null;
+  shirtSize: string;
+  hasPreviousClub: boolean | null;
+  previousClub: string;
+  modality: string;
+  guardianName: string;
+  guardianRelationship: string;
+  guardianPhone: string;
+  guardianEmail: string;
+  guardianDocumentType: string;
+  guardianDocumentId: string;
+  emergencyContact: string;
+  hasMedicalInsurance: boolean | null;
+  medicalHasIllnessOrAccident: boolean | null;
+  medicalHasRespiratoryDisease: boolean | null;
+  medicalIsHealthyAndFit: boolean | null;
+  medicalNotes: string;
+  status: "pending" | "confirmed" | "rejected";
+  category: string | null;
+  group: string | null;
+  position: string;
+  reviewNote: string;
+  reviewedByName: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
 }
 
 interface ApiPlayer {
@@ -61,6 +105,31 @@ interface ApiPlayer {
   group: { id: string; name: string } | null;
   position: string;
   created_at: string;
+  // Campos presentes en el detalle (`/players/{id}/`); opcionales para no
+  // depender de ellos en el listado.
+  sex?: string;
+  document_type?: string;
+  address?: string;
+  weight_kg?: string | number | null;
+  height_cm?: string | number | null;
+  shirt_size?: string;
+  has_previous_club?: boolean | null;
+  previous_club?: string;
+  modality?: string;
+  guardian_relationship?: string;
+  guardian_phone?: string;
+  guardian_email?: string;
+  guardian_document_type?: string;
+  guardian_document_id?: string;
+  emergency_contact?: string;
+  has_medical_insurance?: boolean | null;
+  medical_has_illness_or_accident?: boolean | null;
+  medical_has_respiratory_disease?: boolean | null;
+  medical_is_healthy_and_fit?: boolean | null;
+  medical_notes?: string;
+  review_note?: string;
+  reviewed_by_name?: string | null;
+  reviewed_at?: string | null;
 }
 
 // Caché local (por id de backend) para que PlayerProfile.tsx pueda resolver
@@ -79,8 +148,9 @@ export const loadPlayers = (): Player[] => {
   return [];
 };
 
+// La ficha de inscripción (`details`) nunca se persiste en localStorage.
 const savePlayers = (players: Player[]) =>
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(players));
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(players.map(({ details: _details, ...rest }) => rest)));
 
 const cachePlayers = (fetched: Player[]) => {
   const merged = new Map(loadPlayers().map((p) => [p.id, p]));
@@ -123,11 +193,53 @@ const mapApiPlayer = (r: ApiPlayer): Player => ({
 // Trae un deportista puntual desde el backend (no depende de haber pasado
 // antes por el listado): así /players/:slug (o un UUID antiguo) funciona también en un refresh
 // o al llegar por link directo.
+const numberOrNull = (value: string | number | null | undefined) =>
+  value === null || value === undefined || value === "" ? null : String(value);
+
+const mapApiDetails = (r: ApiPlayer): PlayerDetails => ({
+  fullName: r.full_name || "",
+  email: r.email || "",
+  phoneNumber: r.phone_number || "",
+  photo: r.photo,
+  birthDate: r.birth_date || null,
+  sex: r.sex ?? "",
+  documentType: r.document_type ?? "",
+  documentId: r.document_id || "",
+  city: r.city || "",
+  address: r.address ?? "",
+  weightKg: numberOrNull(r.weight_kg),
+  heightCm: numberOrNull(r.height_cm),
+  shirtSize: r.shirt_size ?? "",
+  hasPreviousClub: r.has_previous_club ?? null,
+  previousClub: r.previous_club ?? "",
+  modality: r.modality ?? "",
+  guardianName: r.guardian_name || "",
+  guardianRelationship: r.guardian_relationship ?? "",
+  guardianPhone: r.guardian_phone ?? "",
+  guardianEmail: r.guardian_email ?? "",
+  guardianDocumentType: r.guardian_document_type ?? "",
+  guardianDocumentId: r.guardian_document_id ?? "",
+  emergencyContact: r.emergency_contact ?? "",
+  hasMedicalInsurance: r.has_medical_insurance ?? null,
+  medicalHasIllnessOrAccident: r.medical_has_illness_or_accident ?? null,
+  medicalHasRespiratoryDisease: r.medical_has_respiratory_disease ?? null,
+  medicalIsHealthyAndFit: r.medical_is_healthy_and_fit ?? null,
+  medicalNotes: r.medical_notes ?? "",
+  status: r.status,
+  category: r.category?.name ?? null,
+  group: r.group?.name ?? null,
+  position: r.position || "",
+  reviewNote: r.review_note ?? "",
+  reviewedByName: r.reviewed_by_name ?? null,
+  reviewedAt: r.reviewed_at ?? null,
+  createdAt: r.created_at,
+});
+
 export const fetchPlayer = async (idOrSlug: string): Promise<Player> => {
   const { data } = await api.get<ApiPlayer>(`/players/${encodeURIComponent(idOrSlug)}/`);
   const player = mapApiPlayer(data);
   cachePlayers([player]);
-  return player;
+  return { ...player, details: mapApiDetails(data) };
 };
 
 const ALL_CATEGORIES = "Todas";
