@@ -81,7 +81,10 @@ export function ClubLogoUploader({ logoUrl, shortName, onUploaded }: ClubLogoUpl
     if (file) void handleFile(file);
   };
 
-  const displaySrc = preview ?? logoUrl;
+  // Si la URL del escudo falla (p. ej. URL prefirmada expirada) se muestra el favicon.
+  const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
+  const rawSrc = preview ?? logoUrl;
+  const displaySrc = rawSrc && rawSrc === brokenSrc ? `${import.meta.env.BASE_URL}icon.png` : rawSrc;
 
   return (
     <div className="flex flex-col sm:flex-row sm:items-center gap-4 mb-6">
@@ -107,7 +110,12 @@ export function ClubLogoUploader({ logoUrl, shortName, onUploaded }: ClubLogoUpl
         )}
       >
         {displaySrc ? (
-          <img src={displaySrc} alt="Escudo del club" className="w-full h-full object-cover" />
+          <img
+            src={displaySrc}
+            alt="Escudo del club"
+            onError={() => setBrokenSrc(rawSrc)}
+            className="w-full h-full object-cover"
+          />
         ) : (
           shortName.slice(0, 3).toUpperCase() || "SF"
         )}
