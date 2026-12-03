@@ -167,6 +167,13 @@ interface PlayerMatchStat {
   rating: string;
 }
 
+/** Resumen real de asistencia del propio deportista (`/training-sessions/my-attendance/`). */
+interface MyAttendanceDto {
+  sessions_recorded: number;
+  attended: number;
+  attendance_rate: number | null;
+}
+
 interface TrainingCommentDto {
   id: string;
   training_session_id: string;
@@ -408,6 +415,26 @@ export default function Family() {
     return () => { cancelled = true; };
   }, []);
 
+  // Temporada = año calendario en curso (el modelo no tiene un concepto de
+  // temporada): goles y asistencias salen del historial que el propio
+  // deportista registra en "Partidos", filtrado por la fecha del partido.
+  const seasonYear = new Date().getFullYear();
+  const seasonMatchStats = matchStats.filter((m) => new Date(m.scheduled_at).getFullYear() === seasonYear);
+  const seasonGoals = seasonMatchStats.reduce((sum, m) => sum + m.goals, 0);
+  const seasonAssists = seasonMatchStats.reduce((sum, m) => sum + m.assists, 0);
+
+  const [myAttendance, setMyAttendance] = useState<MyAttendanceDto | null>(null);
+  const [myAttendanceLoading, setMyAttendanceLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.get<MyAttendanceDto>("/training-sessions/my-attendance/")
+      .then(({ data }) => { if (!cancelled) setMyAttendance(data); })
+      .catch(() => { /* sin perfil de deportista: se muestra "Sin registros" */ })
+      .finally(() => { if (!cancelled) setMyAttendanceLoading(false); });
+    return () => { cancelled = true; };
+  }, []);
+
   const [trainingComments, setTrainingComments] = useState<TrainingCommentDto[]>([]);
   const [trainingCommentsLoading, setTrainingCommentsLoading] = useState(true);
 
@@ -621,15 +648,36 @@ export default function Family() {
                   </div>
                   <div>
                     <p className="text-xs text-muted-foreground">Goles temporada</p>
-                    <p className="text-xl font-bold">18</p>
+                    {matchStatsLoading ? (
+                      <Loader2 className="w-5 h-5 my-1 animate-spin text-muted-foreground" aria-label="Cargando goles" />
+                    ) : (
+                      <p className="text-xl font-bold">{seasonGoals}</p>
+                    )}
                   </div>
                   <div>
                     <p className="text-xs text-muted-foreground">Asistencias</p>
-                    <p className="text-xl font-bold">9</p>
+                    {matchStatsLoading ? (
+                      <Loader2 className="w-5 h-5 my-1 animate-spin text-muted-foreground" aria-label="Cargando asistencias" />
+                    ) : (
+                      <p className="text-xl font-bold">{seasonAssists}</p>
+                    )}
                   </div>
                   <div>
                     <p className="text-xs text-muted-foreground">Asistencia</p>
-                    <p className="text-xl font-bold">94%</p>
+                    {myAttendanceLoading ? (
+                      <Loader2 className="w-5 h-5 my-1 animate-spin text-muted-foreground" aria-label="Cargando asistencia" />
+                    ) : myAttendance?.attendance_rate != null ? (
+                      <p
+                        className="text-xl font-bold"
+                        title={`${myAttendance.attended} de ${myAttendance.sessions_recorded} sesiones con registro`}
+                      >
+                        {myAttendance.attendance_rate}%
+                      </p>
+                    ) : (
+                      <p className="text-xl font-bold text-muted-foreground" title="Sin registros de asistencia">
+                        —<span className="ml-1 text-[11px] font-normal">Sin registros</span>
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>
