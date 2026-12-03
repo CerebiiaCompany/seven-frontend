@@ -10,6 +10,10 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -396,12 +400,12 @@ export default function CalendarPage() {
   const getEventForDay = (day: number) => events.filter((e) => e.day === day);
   const getBirthdaysForDay = (day: number) => birthdays.filter((b) => b.day === day);
 
-  const removeEvent = async (id: string) => {
+  const removeEvent = async (event: EventItem) => {
     try {
-      await api.delete(`/training-sessions/${id}/`);
-      setEvents((prev) => prev.filter((e) => e.id !== id));
+      await api.delete(`/training-sessions/${event.id}/`);
+      setEvents((prev) => prev.filter((e) => e.id !== event.id));
       setSelected(null);
-      toast.success("Evento eliminado");
+      toast.success(event.type === "match" ? "Partido cancelado: se avisó a los deportistas" : "Evento eliminado");
     } catch {
       toast.error("No se pudo eliminar el evento");
     }
@@ -966,9 +970,34 @@ export default function CalendarPage() {
                   <Button size="sm" variant="outline" className="gap-2" onClick={() => toast.info("Edición de evento próximamente")}>
                     <Pencil className="w-4 h-4" /> Editar
                   </Button>
-                  <Button size="sm" variant="destructive" className="gap-2" onClick={() => removeEvent(selected.id)}>
-                    <Trash2 className="w-4 h-4" /> Eliminar
-                  </Button>
+                  <AlertDialog>
+                    <AlertDialogTrigger asChild>
+                      <Button size="sm" variant="destructive" className="gap-2">
+                        <Trash2 className="w-4 h-4" /> Eliminar
+                      </Button>
+                    </AlertDialogTrigger>
+                    <AlertDialogContent>
+                      <AlertDialogHeader>
+                        <AlertDialogTitle>
+                          {selected.type === "match" ? "¿Eliminar y cancelar este partido?" : "¿Eliminar este evento?"}
+                        </AlertDialogTitle>
+                        <AlertDialogDescription>
+                          {selected.type === "match"
+                            ? `"${selected.title}" se quitará del calendario. Los deportistas convocados de la categoría recibirán una notificación de "Partido cancelado".`
+                            : `"${selected.title}" se quitará del calendario.`}
+                        </AlertDialogDescription>
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogCancel>Volver</AlertDialogCancel>
+                        <AlertDialogAction
+                          className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                          onClick={() => removeEvent(selected)}
+                        >
+                          {selected.type === "match" ? "Eliminar y avisar" : "Eliminar"}
+                        </AlertDialogAction>
+                      </AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
                 </div>
               </div>
             </>

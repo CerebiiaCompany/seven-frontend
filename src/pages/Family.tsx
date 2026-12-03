@@ -15,7 +15,7 @@ import { toast } from "@/hooks/use-toast";
 import {
   Trophy, TrendingUp, Calendar, MessageSquare, Bell, CreditCard,
   Star, Target, Activity, ChevronRight, CheckCircle2, Clock, Plus, Trash2, Loader2, MapPin,
-  AlertTriangle, ExternalLink, UserCheck, UserX, CheckCheck
+  AlertTriangle, ExternalLink, UserCheck, UserX, CheckCheck, CalendarX
 } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Area, AreaChart } from "recharts";
 import api from "@/lib/api";
@@ -49,11 +49,12 @@ interface TrainingEvent {
 /** Notificación in-app (GET /notifications/). */
 interface NotificationDto {
   id: string;
-  kind: "match_call_up";
+  kind: "match_call_up" | "match_cancelled";
   title: string;
   message: string;
   training_session_id: string | null;
-  data: { selected?: boolean };
+  /** `match_cancelled` guarda título/fecha del partido: el aviso se lee aunque el evento ya no exista. */
+  data: { selected?: boolean; match_title?: string; scheduled_at?: string; was_selected?: boolean | null };
   is_read: boolean;
   read_at: string | null;
   created_at: string;
@@ -344,6 +345,8 @@ export default function Family() {
 
   const openNotification = (n: NotificationDto) => {
     markNotificationRead(n);
+    // Un partido cancelado ya no está en el calendario: solo se marca como leída.
+    if (n.kind === "match_cancelled") return;
     const event = n.training_session_id ? events.find((e) => e.id === n.training_session_id) : undefined;
     if (event) {
       setNotificationsOpen(false);
@@ -352,8 +355,9 @@ export default function Family() {
   };
 
   const renderNotification = (n: NotificationDto) => {
-    const selected = n.data?.selected;
-    const Icon = n.kind === "match_call_up" ? (selected ? UserCheck : UserX) : Bell;
+    const cancelled = n.kind === "match_cancelled";
+    const selected = cancelled ? undefined : n.data?.selected;
+    const Icon = cancelled ? CalendarX : n.kind === "match_call_up" ? (selected ? UserCheck : UserX) : Bell;
     return (
       <button
         key={n.id}
@@ -366,9 +370,12 @@ export default function Family() {
       >
         <div className={cn(
           "w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0",
-          selected === false ? "bg-muted" : "bg-primary/10",
+          cancelled ? "bg-destructive/10" : selected === false ? "bg-muted" : "bg-primary/10",
         )}>
-          <Icon className={cn("w-4 h-4", selected === false ? "text-muted-foreground" : "text-primary")} />
+          <Icon className={cn(
+            "w-4 h-4",
+            cancelled ? "text-destructive" : selected === false ? "text-muted-foreground" : "text-primary",
+          )} />
         </div>
         <div className="flex-1 min-w-0">
           <p className="text-xs font-semibold flex items-center gap-1.5">
