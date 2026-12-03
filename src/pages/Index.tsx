@@ -1,67 +1,92 @@
 import { useEffect, useState } from "react";
-import { startOfWeek, addDays, isSameDay } from "date-fns";
+import { format } from "date-fns";
+import { es } from "date-fns/locale";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { KpiCard } from "@/components/KpiCard";
 import { RecentActivity } from "@/components/RecentActivity";
 import { PerformanceChart, AttendanceChart } from "@/components/DashboardCharts";
-import { Users, CalendarCheck, DollarSign, TrendingUp, Bell } from "lucide-react";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Users, CalendarCheck, CalendarDays, DollarSign, TrendingUp, Bell } from "lucide-react";
 import { motion } from "framer-motion";
 import api from "@/lib/api";
+import { useAuth } from "@/contexts/AuthContext";
+import {
+  formatCop,
+  formatCopCompact,
+  inDays,
+  plural,
+  type DashboardSummary,
+} from "@/lib/dashboard";
 
-const alerts = [
-  { text: "5 pagos pendientes para este mes", type: "warning" as const },
-  { text: "Torneo regional en 3 días", type: "info" as const },
-  { text: "2 jugadores sin evaluación reciente", type: "warning" as const },
-];
-
-interface SessionAttendanceItem {
-  training_session: { scheduled_at: string };
-  summary: { attendance_rate: number };
+interface Alert {
+  text: string;
+  type: "warning" | "info";
 }
 
-const WEEKDAY_LABELS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
+/** Alertas a partir de datos reales; solo las de las secciones que el rol recibe. */
+function buildAlerts(s: DashboardSummary): Alert[] {
+  const alerts: Alert[] = [];
+  if (s.finance && s.finance.players_overdue > 0) {
+    alerts.push({
+      type: "warning",
+      text: `${plural(s.finance.players_overdue, "deportista", "deportistas")} en mora (${formatCop(s.finance.overdue_amount)})`,
+    });
+  }
+  if (s.finance && s.finance.players_due_soon > 0) {
+    alerts.push({
+      type: "info",
+      text: `${plural(s.finance.players_due_soon, "mensualidad vence", "mensualidades vencen")} en los próximos 5 días`,
+    });
+  }
+  if (s.players.pending) {
+    alerts.push({ type: "warning", text: `${plural(s.players.pending, "inscripción", "inscripciones")} por revisar` });
+  }
+  const match = s.events?.next_match;
+  if (match && match.days_until <= 14) {
+    const who = [match.category, match.group].filter(Boolean).join(" ");
+    alerts.push({ type: "info", text: `Partido ${inDays(match.days_until)}: ${match.title}${who ? ` (${who})` : ""}` });
+  }
+  if (s.evaluations && s.evaluations.players_without_recent > 0) {
+    alerts.push({
+      type: "warning",
+      text: `${plural(s.evaluations.players_without_recent, "deportista", "deportistas")} sin evaluación en ${s.evaluations.window_days} días`,
+    });
+  }
+  for (const b of s.players.upcoming_birthdays ?? []) {
+    alerts.push({ type: "info", text: `Cumpleaños ${inDays(b.days_until)}: ${b.full_name} (${b.turns} años)` });
+  }
+  return alerts;
+}
 
 const Dashboard = () => {
-  const [totalPlayers, setTotalPlayers] = useState<number | null>(null);
-  const [avgAttendance, setAvgAttendance] = useState<number | null>(null);
-  const [weeklyAttendance, setWeeklyAttendance] = useState(
-    WEEKDAY_LABELS.map((day) => ({ day, asistencia: 0 })),
-  );
+  const { user } = useAuth();
+  const [summary, setSummary] = useState<DashboardSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     api
-      .get<{ count: number }>("/players/", { params: { status: "confirmed", page_size: 1 } })
-      .then(({ data }) => setTotalPlayers(data.count))
-      .catch(() => { /* deja el KPI en "—" si falla */ });
-
-    api
-      .get<SessionAttendanceItem[]>("/training-sessions/attendance-history/")
-      .then(({ data }) => {
-        if (data.length === 0) {
-          setAvgAttendance(0);
-          return;
-        }
-        const avg = data.reduce((sum, s) => sum + s.summary.attendance_rate, 0) / data.length;
-        setAvgAttendance(Math.round(avg));
-
-        // Asistencia por día de la semana en curso: promedia las sesiones de
-        // cada día (puede haber más de una) contra las ya registradas.
-        const monday = startOfWeek(new Date(), { weekStartsOn: 1 });
-        setWeeklyAttendance(
-          WEEKDAY_LABELS.map((day, i) => {
-            const date = addDays(monday, i);
-            const sessions = data.filter((s) =>
-              isSameDay(new Date(s.training_session.scheduled_at), date)
-            );
-            const asistencia = sessions.length
-              ? Math.round(sessions.reduce((sum, s) => sum + s.summary.attendance_rate, 0) / sessions.length)
-              : 0;
-            return { day, asistencia };
-          }),
-        );
-      })
-      .catch(() => { /* deja el gráfico en 0 si falla */ });
+      .get<DashboardSummary>("/dashboard/summary/")
+      .then(({ data }) => setSummary(data))
+      .catch(() => setFailed(true))
+      .finally(() => setLoading(false));
   }, []);
+
+  const monthLabel = format(new Date(), "MMMM yyyy", { locale: es });
+  const subtitle =
+    summary?.scope.type === "assigned"
+      ? `Tus categorías${summary.scope.categories.length ? `: ${summary.scope.categories.join(", ")}` : " (sin asignar)"} — ${monthLabel}`
+      : `Resumen general del club — ${monthLabel}`;
+
+  const players = summary?.players;
+  const attendance = summary?.attendance;
+  const performance = summary?.performance;
+  const finance = summary?.finance;
+  const events = summary?.events;
+  const alerts = summary ? buildAlerts(summary) : [];
+
+  const newThisMonth = players?.new_this_month ?? 0;
+  const revenueChange = finance?.change_pct ?? null;
 
   return (
     <DashboardLayout>
@@ -73,15 +98,67 @@ const Dashboard = () => {
           className="mb-8"
         >
           <h1 className="text-2xl font-display font-bold text-foreground">Dashboard</h1>
-          <p className="text-sm text-muted-foreground mt-1">Resumen general del club — Marzo 2026</p>
+          <p className="text-sm text-muted-foreground mt-1 first-letter:uppercase">{subtitle}</p>
+          {failed && (
+            <p className="text-sm text-destructive mt-2">No se pudo cargar el resumen. Intenta recargar la página.</p>
+          )}
         </motion.div>
 
         {/* KPIs */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-          <KpiCard icon={Users} title="Total Deportistas" value={totalPlayers === null ? "—" : String(totalPlayers)} color="green" delay={0.05} />
-          <KpiCard icon={CalendarCheck} title="Asistencia Promedio" value={avgAttendance === null ? "—" : `${avgAttendance}%`} color="blue" delay={0.1} />
-          <KpiCard icon={DollarSign} title="Ingresos del Mes" value="$12.4M" change="+8%" trend="up" color="amber" delay={0.15} />
-          <KpiCard icon={TrendingUp} title="Rendimiento Prom." value="76.3" change="-2%" trend="down" color="red" delay={0.2} />
+          <KpiCard
+            icon={Users}
+            title="Total Deportistas"
+            value={players ? players.confirmed.toLocaleString("es-CO") : null}
+            change={newThisMonth > 0 ? `+${newThisMonth} este mes` : undefined}
+            trend={newThisMonth > 0 ? "up" : undefined}
+            color="green"
+            delay={0.05}
+            loading={loading}
+          />
+          <KpiCard
+            icon={CalendarCheck}
+            title="Asistencia Promedio"
+            value={attendance?.average_rate != null ? `${attendance.average_rate}%` : null}
+            hint={attendance?.sessions_recorded ? plural(attendance.sessions_recorded, "sesión registrada", "sesiones registradas") : undefined}
+            color="blue"
+            delay={0.1}
+            loading={loading}
+          />
+          {/* El rol (y no la respuesta) decide la tarjeta, para no cambiarla al terminar de cargar. */}
+          {user?.role === "admin" || user?.role === "aux_admin" ? (
+            <KpiCard
+              icon={DollarSign}
+              title="Ingresos del Mes"
+              value={finance ? formatCopCompact(finance.month_revenue) : null}
+              change={revenueChange !== null ? `${revenueChange > 0 ? "+" : ""}${revenueChange}%` : undefined}
+              trend={revenueChange !== null ? (revenueChange >= 0 ? "up" : "down") : undefined}
+              hint={finance ? `Mes anterior: ${formatCop(finance.previous_month_revenue)}` : undefined}
+              color="amber"
+              delay={0.15}
+              loading={loading}
+            />
+          ) : (
+            // Sin datos financieros para este rol (entrenador): eventos de su semana.
+            <KpiCard
+              icon={CalendarDays}
+              title="Eventos esta Semana"
+              value={events ? String(events.sessions_this_week) : null}
+              hint={events?.upcoming[0] ? `Próximo: ${events.upcoming[0].title} (${inDays(events.upcoming[0].days_until)})` : undefined}
+              color="amber"
+              delay={0.15}
+              loading={loading}
+            />
+          )}
+          <KpiCard
+            icon={TrendingUp}
+            title="Rendimiento Prom."
+            value={performance?.average_score != null ? `${performance.average_score.toLocaleString("es-CO")} / ${performance.scale_max}` : null}
+            hint={performance?.ratings_count ? plural(performance.ratings_count, "calificación", "calificaciones") : undefined}
+            color="red"
+            delay={0.2}
+            loading={loading}
+          />
         </div>
 
         {/* Alerts bar */}
@@ -96,29 +173,35 @@ const Dashboard = () => {
             <h3 className="font-display font-semibold text-sm text-foreground">Alertas</h3>
           </div>
           <div className="flex flex-wrap gap-2">
-            {alerts.map((a, i) => (
-              <span
-                key={i}
-                className={`text-xs px-3 py-1.5 rounded-full font-medium ${
-                  a.type === "warning"
-                    ? "bg-kpi-amber/10 text-kpi-amber"
-                    : "bg-kpi-blue/10 text-kpi-blue"
-                }`}
-              >
-                {a.text}
-              </span>
-            ))}
+            {loading ? (
+              [0, 1, 2].map((i) => <Skeleton key={i} className="h-7 w-44 rounded-full" />)
+            ) : alerts.length === 0 ? (
+              <span className="text-xs text-muted-foreground/80">Sin alertas por ahora</span>
+            ) : (
+              alerts.map((a, i) => (
+                <span
+                  key={i}
+                  className={`text-xs px-3 py-1.5 rounded-full font-medium ${
+                    a.type === "warning"
+                      ? "bg-kpi-amber/10 text-kpi-amber"
+                      : "bg-kpi-blue/10 text-kpi-blue"
+                  }`}
+                >
+                  {a.text}
+                </span>
+              ))
+            )}
           </div>
         </motion.div>
 
         {/* Charts + Activity */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 space-y-6">
-            <PerformanceChart />
-            <AttendanceChart data={weeklyAttendance} />
+          <div className="lg:col-span-2 space-y-6 min-w-0">
+            <PerformanceChart data={performance?.monthly ?? []} scaleMax={performance?.scale_max ?? 10} loading={loading} />
+            <AttendanceChart data={attendance?.weekly ?? []} loading={loading} />
           </div>
-          <div>
-            <RecentActivity />
+          <div className="min-w-0">
+            <RecentActivity items={summary?.activity ?? []} loading={loading} />
           </div>
         </div>
       </div>
