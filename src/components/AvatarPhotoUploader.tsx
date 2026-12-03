@@ -75,7 +75,10 @@ export function AvatarPhotoUploader({ photoUrl, initials, onUploaded }: AvatarPh
     if (file) void handleFile(file);
   };
 
-  const displaySrc = preview ?? photoUrl;
+  // Si la URL falla (p. ej. URL prefirmada de S3 vencida), se muestran las iniciales.
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const candidateSrc = preview ?? photoUrl;
+  const displaySrc = candidateSrc && candidateSrc !== failedSrc ? candidateSrc : null;
 
   return (
     <div className="flex flex-col items-center gap-1.5">
@@ -101,7 +104,7 @@ export function AvatarPhotoUploader({ photoUrl, initials, onUploaded }: AvatarPh
         )}
       >
         {displaySrc ? (
-          <img src={displaySrc} alt="Foto de perfil" className="w-full h-full object-cover" />
+          <img src={displaySrc} alt="Foto de perfil" className="w-full h-full object-cover" onError={() => setFailedSrc(displaySrc)} />
         ) : (
           initials
         )}
