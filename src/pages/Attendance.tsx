@@ -35,15 +35,23 @@ interface RosterPlayer {
   full_name: string;
   document_id: string;
   status: Status | null;
+  /** Tiene registro en esta sesión pero ya no está en su categoría/grupo (cambió de grupo después). */
+  left_roster?: boolean;
+  /** Categoría · grupo actual, solo cuando `left_roster`. */
+  current_group?: string | null;
 }
 
 interface AttendanceSummary {
   called_up: number;
+  /** Registros guardados — denominador de la tasa (roster tal como se pasó lista). */
+  recorded: number;
+  unrecorded: number;
   present: number;
   late: number;
   absent: number;
   excused: number;
-  attendance_rate: number;
+  /** Presentes + tarde sobre registros (0–100); `null` si no hay registros. */
+  attendance_rate: number | null;
 }
 
 interface SessionAttendanceResponse {
@@ -62,6 +70,24 @@ const statusMeta: Record<Status, { label: string; icon: typeof CheckCircle2 }> =
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const shortDate = (iso: string) => capitalize(format(parseISO(iso), "d MMM", { locale: es }));
 const timeOf = (iso: string) => format(parseISO(iso), "HH:mm");
+const pct = (rate: number | null | undefined) => (rate == null ? "—" : `${rate}%`);
+
+// Misma regla que el backend (`attendance_rate`): presentes + tarde sobre los
+// deportistas con asistencia marcada; quien está "Sin registrar" no cuenta.
+const rateOf = (attended: number, recorded: number) =>
+  recorded ? Math.min(100, Math.round((attended / recorded) * 100)) : null;
+
+function MovedBadge({ currentGroup }: { currentGroup?: string | null }) {
+  return (
+    <Badge
+      variant="outline"
+      className="border-[hsl(var(--kpi-amber)/0.5)] text-[hsl(var(--kpi-amber))] text-[10px] px-1.5 py-0 font-medium"
+      title={currentGroup ? `Ahora en ${currentGroup}` : "Ya no pertenece a este grupo"}
+    >
+      Cambió de grupo
+    </Badge>
+  );
+}
 
 export default function Attendance() {
   const [searchParams] = useSearchParams();
@@ -161,7 +187,17 @@ export default function Attendance() {
   );
 
   const count = (s: Status) => list.filter((p) => current[p.player_id] === s).length;
-  const rate = list.length ? Math.round(((count("present") + count("late")) / list.length) * 100) : 0;
+  const marked = list.filter((p) => current[p.player_id]).length;
+  const rate = rateOf(count("present") + count("late"), marked);
+
+  // Promedio del histórico: media de la tasa de cada sesión — el mismo cálculo
+  // que "Asistencia promedio" del Dashboard.
+  const historyRates = history
+    .map((h) => h.summary.attendance_rate)
+    .filter((r): r is number => r != null);
+  const historyAverage = historyRates.length
+    ? Math.round(historyRates.reduce((a, b) => a + b, 0) / historyRates.length)
+    : null;
 
   // "Sucio" = lo marcado en pantalla (`current`) difiere de lo último
   // realmente guardado para esa sesión (`roster[].status`) — se recalcula
@@ -244,7 +280,7 @@ export default function Attendance() {
             { label: "Convocados", value: list.length, icon: Users, color: "kpi-blue" },
             { label: "Presentes", value: count("present"), icon: CheckCircle2, color: "kpi-green" },
             { label: "Ausentes", value: count("absent"), icon: XCircle, color: "kpi-red" },
-            { label: "Tasa de asistencia", value: `${rate}%`, icon: Percent, color: "kpi-amber" },
+            { label: "Tasa de asistencia", value: pct(rate), icon: Percent, color: "kpi-amber" },
           ].map((k) => (
             <Card key={k.label} className="p-5">
               <div className="flex items-start justify-between">
@@ -313,8 +349,13 @@ export default function Attendance() {
                                 {p.full_name.split(" ").map((n) => n[0]).join("").slice(0, 2)}
                               </div>
                               <div>
-                                <p className="font-medium text-sm">{p.full_name}</p>
-                                <p className="text-xs text-muted-foreground">{displaySession.category}</p>
+                                <p className="font-medium text-sm flex flex-wrap items-center gap-1.5">
+                                  {p.full_name}
+                                  {p.left_roster && <MovedBadge currentGroup={p.current_group} />}
+                                </p>
+                                <p className="text-xs text-muted-foreground">
+                                  {p.left_roster && p.current_group ? `Ahora en ${p.current_group}` : displaySession.category}
+                                </p>
                               </div>
                             </div>
                             <div className="grid grid-cols-2 sm:flex gap-1">
@@ -353,6 +394,10 @@ export default function Attendance() {
                 <p className="text-sm text-muted-foreground py-8 text-center">Aún no hay asistencia registrada.</p>
               ) : (
                 <div className="space-y-2">
+                  <p className="text-xs text-muted-foreground pb-1">
+                    Asistencia promedio: <span className="font-semibold text-foreground">{pct(historyAverage)}</span>
+                    {" "}en {historyRates.length} {historyRates.length === 1 ? "sesión" : "sesiones"}
+                  </p>
                   {history.map((h) => (
                     <button
                       key={h.training_session.id}
@@ -367,6 +412,7 @@ export default function Attendance() {
                         <Badge className="bg-primary/15 text-primary border-0">{h.summary.present} presentes</Badge>
                         <Badge className="bg-[hsl(var(--kpi-amber)/0.15)] text-[hsl(var(--kpi-amber))] border-0">{h.summary.late} tarde</Badge>
                         <Badge variant="destructive">{h.summary.absent} ausentes</Badge>
+                        <Badge variant="outline">{pct(h.summary.attendance_rate)} asistencia</Badge>
                       </div>
                     </button>
                   ))}
@@ -395,7 +441,7 @@ export default function Attendance() {
                 <Badge className="bg-primary/15 text-primary border-0">{historyDetail.summary.present} presentes</Badge>
                 <Badge className="bg-[hsl(var(--kpi-amber)/0.15)] text-[hsl(var(--kpi-amber))] border-0">{historyDetail.summary.late} tarde</Badge>
                 <Badge variant="destructive">{historyDetail.summary.absent} ausentes</Badge>
-                <Badge variant="outline">{historyDetail.summary.attendance_rate}% asistencia</Badge>
+                <Badge variant="outline">{pct(historyDetail.summary.attendance_rate)} asistencia</Badge>
               </div>
               <div className="space-y-1.5 pt-1 max-h-72 overflow-y-auto">
                 {historyDetail.roster.map((p) => {
@@ -403,7 +449,10 @@ export default function Attendance() {
                   const Icon = meta?.icon ?? Users;
                   return (
                     <div key={p.player_id} className="flex items-center justify-between gap-2 p-2 rounded-lg border text-sm">
-                      <span>{p.full_name}</span>
+                      <span className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        {p.full_name}
+                        {p.left_roster && <MovedBadge currentGroup={p.current_group} />}
+                      </span>
                       <span className="flex items-center gap-1 text-xs text-muted-foreground">
                         <Icon className="w-3.5 h-3.5" /> {meta?.label ?? "Sin registrar"}
                       </span>
