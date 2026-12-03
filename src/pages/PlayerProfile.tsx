@@ -2,7 +2,7 @@ import { useLocation, useParams, useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
-import { ArrowLeft, Calendar, MapPin, Award, TrendingUp, Video, Upload, Play, Trash2, History, ClipboardCheck, FileText } from "lucide-react";
+import { ArrowLeft, Calendar, MapPin, Award, TrendingUp, Video, Upload, Play, Trash2, History, ClipboardCheck } from "lucide-react";
 import { loadPlayers, fetchPlayer, playerProfilePath, type Player, type PositionEntry } from "./Players";
 import { motion } from "framer-motion";
 import {
@@ -18,7 +18,6 @@ import { toast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
 import { PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor } from "@/lib/exercises";
 import { PsychologicalSummary } from "@/components/PsychologicalTests";
-import { PlayerRegistrationDetails } from "@/components/PlayerRegistrationDetails";
 import api from "@/lib/api";
 
 type PlayerVideo = { id: string; name: string; url: string; createdAt: string };
@@ -139,12 +138,6 @@ const PlayerProfile = () => {
         photo: real.photo,
       }
     : playerData;
-  const details = real?.details;
-  // Datos sensibles de la inscripción: administración y el propio deportista.
-  const canSeeSensitive =
-    user?.role === "admin" ||
-    user?.role === "aux_admin" ||
-    (user?.role === "player" && !!details?.email && details.email.toLowerCase() === user.email.toLowerCase());
   const statusBadge = STATUS_BADGE[real?.status ?? ""] ?? null;
 
   const playerId = real?.id;
@@ -302,17 +295,6 @@ const PlayerProfile = () => {
             </motion.div>
           ))}
         </div>
-
-        {/* Ficha de inscripción */}
-        {details && (
-          <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 }} className="glass-card p-4 sm:p-5 mb-6 min-w-0">
-            <div className="flex items-center gap-2 mb-4">
-              <FileText className="w-4 h-4 text-primary" />
-              <h3 className="font-display font-semibold text-foreground">Datos de inscripción</h3>
-            </div>
-            <PlayerRegistrationDetails details={details} canSeeSensitive={canSeeSensitive} />
-          </motion.div>
-        )}
 
         {/* Charts */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6 min-w-0">

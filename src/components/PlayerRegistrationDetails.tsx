@@ -1,19 +1,15 @@
 import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
-import { ClipboardList, HeartPulse, IdCard, Lock, Phone, Ruler, Trophy, User, Users } from "lucide-react";
+import { ClipboardList, HeartPulse, IdCard, Phone, Ruler, Trophy, User, Users } from "lucide-react";
 import type { PlayerDetails } from "@/pages/Players";
 
 // ---------------------------------------------------------------------------
 // Ficha de inscripción del deportista: muestra todos los datos capturados
 // en el registro (Login.tsx → `/auth/register/`), agrupados por sección.
 //
-// Los datos sensibles (documento, dirección, acudiente, salud/emergencia)
-// solo se muestran a administración (admin / aux_admin) y al propio
-// deportista; el cuerpo técnico (entrenador, psicólogo) ve el resto.
-//
-// `variant="self"` es la vista del propio deportista (Portal Futbolista):
-// ve todas las secciones, pero no los datos internos de la revisión
-// ("Revisado por" y "Nota interna"), que `/players/me/` no devuelve.
+// Es la vista del propio deportista en Configuración (`/players/me/`): ve
+// todas las secciones, sin los datos internos de la revisión ("Revisado por"
+// y "Nota interna"), que ese endpoint no devuelve.
 // ---------------------------------------------------------------------------
 
 const EMPTY = "—";
@@ -122,32 +118,24 @@ const ExternalLink = ({ href, children }: { href: string; children: ReactNode })
   </a>
 );
 
-type Props =
-  | { details: PlayerDetails; variant?: "staff"; canSeeSensitive: boolean }
-  | { details: PlayerDetails; variant: "self"; canSeeSensitive?: never };
+interface Props {
+  details: PlayerDetails;
+  variant?: "self";
+}
 
-export function PlayerRegistrationDetails(props: Props) {
-  const { details: d } = props;
-  const isSelf = props.variant === "self";
-  const canSeeSensitive = isSelf || props.canSeeSensitive === true;
+export function PlayerRegistrationDetails({ details: d }: Props) {
   const age = ageFrom(d.birthDate);
   const birth = formatDate(d.birthDate);
 
   return (
     <div className="space-y-4">
-      {!canSeeSensitive && (
-        <p className="flex items-start gap-2 text-xs text-muted-foreground">
-          <Lock className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-          Documento, dirección, acudiente y salud solo son visibles para administración.
-        </p>
-      )}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Section icon={User} title="Datos personales">
           <Field label="Nombre completo" value={d.fullName} wide />
           <Field label="Fecha de nacimiento" value={birth ? `${birth}${age !== null ? ` (${age} años)` : ""}` : ""} />
           <Field label="Sexo" value={label(SEX_LABELS, d.sex)} />
           <Field label="Ciudad" value={d.city} />
-          {canSeeSensitive && <Field label="Dirección" value={d.address} />}
+          <Field label="Dirección" value={d.address} />
           <Field
             label="Foto de perfil"
             value={d.photo ? <a href={d.photo} target="_blank" rel="noreferrer" className="text-primary hover:underline">Ver foto</a> : ""}
@@ -159,12 +147,10 @@ export function PlayerRegistrationDetails(props: Props) {
           <Field label="Teléfono" value={d.phoneNumber ? <ExternalLink href={`tel:${d.phoneNumber}`}>{d.phoneNumber}</ExternalLink> : ""} />
         </Section>
 
-        {canSeeSensitive && (
-          <Section icon={IdCard} title="Documento de identidad">
-            <Field label="Tipo de documento" value={label(DOCUMENT_TYPE_LABELS, d.documentType)} />
-            <Field label="Número de documento" value={d.documentId} />
-          </Section>
-        )}
+        <Section icon={IdCard} title="Documento de identidad">
+          <Field label="Tipo de documento" value={label(DOCUMENT_TYPE_LABELS, d.documentType)} />
+          <Field label="Número de documento" value={d.documentId} />
+        </Section>
 
         <Section icon={Ruler} title="Datos físicos">
           <Field label="Peso" value={formatMeasure(d.weightKg, "kg")} />
@@ -184,32 +170,26 @@ export function PlayerRegistrationDetails(props: Props) {
         <Section icon={ClipboardList} title="Inscripción">
           <Field label="Estado" value={STATUS_LABELS[d.status] ?? d.status} />
           <Field label="Fecha de inscripción" value={formatDateTime(d.createdAt)} />
-          {!isSelf && <Field label="Revisado por" value={d.reviewedByName ?? ""} />}
           <Field label="Fecha de revisión" value={formatDateTime(d.reviewedAt)} />
-          {!isSelf && <Field label="Nota interna" value={d.reviewNote} wide />}
         </Section>
 
-        {canSeeSensitive && (
-          <Section icon={Users} title="Acudiente">
-            <Field label="Nombre" value={d.guardianName} wide />
-            <Field label="Parentesco" value={label(RELATIONSHIP_LABELS, d.guardianRelationship)} />
-            <Field label="Teléfono" value={d.guardianPhone ? <ExternalLink href={`tel:${d.guardianPhone}`}>{d.guardianPhone}</ExternalLink> : ""} />
-            <Field label="Correo" value={d.guardianEmail ? <ExternalLink href={`mailto:${d.guardianEmail}`}>{d.guardianEmail}</ExternalLink> : ""} wide />
-            <Field label="Tipo de documento" value={label(DOCUMENT_TYPE_LABELS, d.guardianDocumentType)} />
-            <Field label="Número de documento" value={d.guardianDocumentId} />
-          </Section>
-        )}
+        <Section icon={Users} title="Acudiente">
+          <Field label="Nombre" value={d.guardianName} wide />
+          <Field label="Parentesco" value={label(RELATIONSHIP_LABELS, d.guardianRelationship)} />
+          <Field label="Teléfono" value={d.guardianPhone ? <ExternalLink href={`tel:${d.guardianPhone}`}>{d.guardianPhone}</ExternalLink> : ""} />
+          <Field label="Correo" value={d.guardianEmail ? <ExternalLink href={`mailto:${d.guardianEmail}`}>{d.guardianEmail}</ExternalLink> : ""} wide />
+          <Field label="Tipo de documento" value={label(DOCUMENT_TYPE_LABELS, d.guardianDocumentType)} />
+          <Field label="Número de documento" value={d.guardianDocumentId} />
+        </Section>
 
-        {canSeeSensitive && (
-          <Section icon={HeartPulse} title="Salud y emergencia">
-            <Field label="Contacto de emergencia" value={d.emergencyContact} wide />
-            <Field label="¿Tiene seguro médico?" value={yesNo(d.hasMedicalInsurance)} />
-            <Field label="¿Ha tenido enfermedad / accidente?" value={yesNo(d.medicalHasIllnessOrAccident)} />
-            <Field label="¿Tiene enfermedad respiratoria?" value={yesNo(d.medicalHasRespiratoryDisease)} />
-            <Field label="¿Sano y apto para practicar deporte?" value={yesNo(d.medicalIsHealthyAndFit)} />
-            <Field label="Descripción médica" value={d.medicalNotes} wide />
-          </Section>
-        )}
+        <Section icon={HeartPulse} title="Salud y emergencia">
+          <Field label="Contacto de emergencia" value={d.emergencyContact} wide />
+          <Field label="¿Tiene seguro médico?" value={yesNo(d.hasMedicalInsurance)} />
+          <Field label="¿Ha tenido enfermedad / accidente?" value={yesNo(d.medicalHasIllnessOrAccident)} />
+          <Field label="¿Tiene enfermedad respiratoria?" value={yesNo(d.medicalHasRespiratoryDisease)} />
+          <Field label="¿Sano y apto para practicar deporte?" value={yesNo(d.medicalIsHealthyAndFit)} />
+          <Field label="Descripción médica" value={d.medicalNotes} wide />
+        </Section>
       </div>
     </div>
   );
