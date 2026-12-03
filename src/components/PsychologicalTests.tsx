@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { isAxiosError } from "axios";
-import { Brain, CheckCircle2, Eye, History, Save, Target, Trash2, Zap } from "lucide-react";
+import { Brain, CheckCircle2, Eye, History, Save, Target, Trash2, TrendingUp, Zap } from "lucide-react";
+import {
+  CartesianGrid, Line, LineChart, PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart,
+  ResponsiveContainer, Tooltip, XAxis, YAxis,
+} from "recharts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -131,6 +135,162 @@ const HistoryList = ({
           </li>
         ))}
       </ul>
+    </div>
+  );
+};
+
+/** Etiquetas cortas para los ejes del radar (los nombres completos no caben a 320–375px). */
+const SHORT_LABEL: Record<string, string> = {
+  "Fortaleza mental (TEP)": "Fortaleza mental",
+  "Percepción visual": "Percepción",
+  "Reacción visual": "Reacción",
+  "Atención y concentración": "Atención",
+};
+
+const formatShortDate = (iso: string) =>
+  new Date(iso).toLocaleDateString("es-CO", { day: "2-digit", month: "short" });
+
+const TOOLTIP_CLASS = "rounded-lg border border-border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground shadow-md";
+
+interface RadarPoint { attr: string; name: string; value: number; evaluated: boolean }
+
+const RadarTooltip = ({ active, payload }: { active?: boolean; payload?: { payload: RadarPoint }[] }) => {
+  if (!active || !payload?.length) return null;
+  const point = payload[0].payload;
+  return (
+    <div className={TOOLTIP_CLASS}>
+      <p className="font-medium">{point.name}</p>
+      <p className="text-muted-foreground">{point.evaluated ? formatPercent(point.value) : "Sin evaluar"}</p>
+    </div>
+  );
+};
+
+interface EvolutionPoint { date: string; value: number }
+
+const EvolutionTooltip = ({ active, payload }: { active?: boolean; payload?: { payload: EvolutionPoint }[] }) => {
+  if (!active || !payload?.length) return null;
+  const point = payload[0].payload;
+  return (
+    <div className={TOOLTIP_CLASS}>
+      <p className="font-medium">{formatPercent(point.value)}</p>
+      <p className="text-muted-foreground">{formatDate(point.date)}</p>
+    </div>
+  );
+};
+
+/**
+ * Resumen gráfico como el de la evaluación física: radar con el último % de
+ * cada prueba y, debajo, la evolución en el tiempo de la prueba elegida.
+ * Todo se calcula en el front a partir de `latest` e `history` de la API.
+ */
+const PsychCharts = ({ tests }: { tests: PsychTest[] }) => {
+  const evaluated = tests.filter((t) => t.latest);
+  const withHistory = tests.filter((t) => t.history.length > 0);
+  const [selected, setSelected] = useState("");
+  const current = withHistory.find((t) => t.exercise_id === selected) ?? withHistory[0] ?? null;
+
+  const radarData: RadarPoint[] = tests.map((t) => ({
+    attr: SHORT_LABEL[t.name] ?? t.name,
+    name: t.name,
+    value: t.latest?.percentage ?? 0,
+    evaluated: !!t.latest,
+  }));
+
+  const evolutionData: EvolutionPoint[] = useMemo(
+    () => (current
+      ? [...current.history]
+          .sort((a, b) => a.created_at.localeCompare(b.created_at))
+          .map((h) => ({ date: h.created_at, value: h.percentage }))
+      : []),
+    [current],
+  );
+
+  if (evaluated.length === 0) {
+    return (
+      <div className="glass-card p-5">
+        <p className="text-xs text-muted-foreground mb-2">Resultado general</p>
+        <p className="text-sm text-muted-foreground py-8 text-center">Aún no hay evaluaciones</p>
+      </div>
+    );
+  }
+
+  const average = Math.round(
+    (evaluated.reduce((sum, t) => sum + (t.latest?.percentage ?? 0), 0) / evaluated.length) * 10,
+  ) / 10;
+
+  return (
+    <div className="space-y-5">
+      <div className="glass-card p-5">
+        <p className="text-xs text-muted-foreground mb-2">Resultado general</p>
+        <span className="text-3xl font-bold text-foreground">{formatPercent(average)}</span>
+        <p className="text-[11px] text-muted-foreground mb-4">
+          Promedio del último resultado de {evaluated.length} de {tests.length} pruebas
+        </p>
+        <ResponsiveContainer width="100%" height={220}>
+          <RadarChart data={radarData} outerRadius="70%">
+            <PolarGrid stroke="hsl(var(--border))" />
+            <PolarAngleAxis dataKey="attr" tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }} />
+            <PolarRadiusAxis angle={90} domain={[0, 100]} tick={{ fontSize: 9, fill: "hsl(var(--muted-foreground))" }} />
+            <Radar dataKey="value" stroke="hsl(var(--primary))" fill="hsl(var(--primary))" fillOpacity={0.25} strokeWidth={2} />
+            <Tooltip content={<RadarTooltip />} />
+          </RadarChart>
+        </ResponsiveContainer>
+      </div>
+
+      {current && (
+        <div className="glass-card p-5">
+          <div className="flex items-center gap-2 mb-3">
+            <TrendingUp className="w-4 h-4 text-primary flex-shrink-0" />
+            <p className="text-sm font-semibold text-foreground">Evolución</p>
+          </div>
+          <Select value={current.exercise_id} onValueChange={setSelected}>
+            <SelectTrigger className="w-full h-9 text-xs" aria-label="Prueba a graficar"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {withHistory.map((t) => <SelectItem key={t.exercise_id} value={t.exercise_id}>{t.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <div className="mt-4">
+            <ResponsiveContainer width="100%" height={200}>
+              <LineChart data={evolutionData} margin={{ top: 8, right: 12, bottom: 0, left: -20 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
+                <XAxis
+                  dataKey="date"
+                  tickFormatter={formatShortDate}
+                  tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
+                  stroke="hsl(var(--border))"
+                  tickLine={false}
+                  interval="preserveStartEnd"
+                  minTickGap={12}
+                />
+                <YAxis
+                  domain={[0, 100]}
+                  ticks={[0, 25, 50, 75, 100]}
+                  tickFormatter={(v: number) => `${v}%`}
+                  tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
+                  stroke="hsl(var(--border))"
+                  tickLine={false}
+                  width={52}
+                />
+                <Tooltip content={<EvolutionTooltip />} cursor={{ stroke: "hsl(var(--muted-foreground))", strokeDasharray: "3 3" }} />
+                <Line
+                  type="monotone"
+                  dataKey="value"
+                  stroke="hsl(var(--primary))"
+                  strokeWidth={2}
+                  dot={{ r: 4, fill: "hsl(var(--primary))", stroke: "hsl(var(--card))", strokeWidth: 2 }}
+                  activeDot={{ r: 6, fill: "hsl(var(--primary))", stroke: "hsl(var(--card))", strokeWidth: 2 }}
+                  isAnimationActive={false}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+          <p className="text-[11px] text-muted-foreground mt-2">
+            {current.history.length === 1
+              ? "Solo hay una evaluación; la línea aparece con la siguiente."
+              : `${current.history.length} evaluaciones registradas`}
+          </p>
+        </div>
+      )}
     </div>
   );
 };
@@ -298,104 +458,110 @@ export const PsychologicalTestPanel = ({
       {roster.length === 0 ? null : loading || !evaluation ? (
         <p className="text-sm text-muted-foreground">Cargando evaluación...</p>
       ) : (
-        <>
-          {groups.map((group) => (
-            <section key={group.name} className="space-y-3">
-              <h2 className="text-sm font-semibold text-foreground">{group.name}</h2>
-              <div className={`grid grid-cols-1 gap-4 ${group.tests.length > 1 ? "md:grid-cols-2 xl:grid-cols-3" : ""}`}>
-                {group.tests.map((test) => {
-                  const Icon = TEST_ICONS[test.name] ?? Brain;
-                  const preview = test.kind === "tep" ? tepPreview(tepValues, test.variables.length) : null;
-                  return (
-                    <div key={test.exercise_id} className="glass-card p-5 space-y-4">
-                      <div className="flex items-start gap-2">
-                        <Icon className="w-4 h-4 text-primary mt-0.5 flex-shrink-0" />
-                        <div className="min-w-0">
-                          <h3 className="font-semibold text-sm text-foreground">{test.name}</h3>
-                          <p className="text-[11px] text-muted-foreground">
-                            {test.kind === "tep"
-                              ? `${test.variables.length} variables de 1 a 10 · resultado = promedio × 10`
-                              : "Puntaje directo de 0 a 100%"}
-                          </p>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          <div className="lg:col-span-2 space-y-5 min-w-0">
+            {groups.map((group) => (
+              <section key={group.name} className="space-y-3">
+                <h2 className="text-sm font-semibold text-foreground">{group.name}</h2>
+                <div className={`grid grid-cols-1 gap-4 ${group.tests.length > 1 ? "md:grid-cols-2 2xl:grid-cols-3" : ""}`}>
+                  {group.tests.map((test) => {
+                    const Icon = TEST_ICONS[test.name] ?? Brain;
+                    const preview = test.kind === "tep" ? tepPreview(tepValues, test.variables.length) : null;
+                    return (
+                      <div key={test.exercise_id} className="glass-card p-5 space-y-4">
+                        <div className="flex items-start gap-2">
+                          <Icon className="w-4 h-4 text-primary mt-0.5 flex-shrink-0" />
+                          <div className="min-w-0">
+                            <h3 className="font-semibold text-sm text-foreground">{test.name}</h3>
+                            <p className="text-[11px] text-muted-foreground">
+                              {test.kind === "tep"
+                                ? `${test.variables.length} variables de 1 a 10 · resultado = promedio × 10`
+                                : "Puntaje directo de 0 a 100%"}
+                            </p>
+                          </div>
                         </div>
+
+                        <ResultHeadline test={test} />
+
+                        {test.kind === "tep" ? (
+                          <div className="space-y-2">
+                            <p className="text-[11px] font-medium text-muted-foreground">Nueva evaluación</p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                              {test.variables.map((variable, idx) => (
+                                <label
+                                  key={`${variable}-${idx}`}
+                                  className="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5"
+                                >
+                                  <span className="text-xs text-foreground truncate" title={variable}>{variable}</span>
+                                  <Input
+                                    type="number"
+                                    inputMode="numeric"
+                                    min={1}
+                                    max={10}
+                                    step={1}
+                                    placeholder="1-10"
+                                    aria-label={variable}
+                                    className="w-16 h-8 text-center flex-shrink-0"
+                                    value={tepValues[idx] ?? ""}
+                                    onChange={(e) => {
+                                      const value = e.target.value;
+                                      setTepValues((prev) => prev.map((v, i) => (i === idx ? value : v)));
+                                    }}
+                                  />
+                                </label>
+                              ))}
+                            </div>
+                            <p className="text-xs text-muted-foreground">
+                              Resultado de esta evaluación:{" "}
+                              <span className="font-semibold text-foreground">{preview !== null ? formatPercent(preview) : "—"}</span>
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-between gap-3">
+                            <p className="text-[11px] font-medium text-muted-foreground">Nueva evaluación</p>
+                            <div className="relative">
+                              <Input
+                                type="number"
+                                inputMode="decimal"
+                                min={0}
+                                max={100}
+                                step="0.1"
+                                placeholder="0-100"
+                                aria-label={`${test.name} (%)`}
+                                className="w-24 pr-7 text-right"
+                                value={percentages[test.exercise_id] ?? ""}
+                                onChange={(e) => {
+                                  const value = e.target.value;
+                                  setPercentages((prev) => ({ ...prev, [test.exercise_id]: value }));
+                                }}
+                              />
+                              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-muted-foreground pointer-events-none">%</span>
+                            </div>
+                          </div>
+                        )}
+
+                        <HistoryList test={test} onDelete={setPendingDelete} />
                       </div>
+                    );
+                  })}
+                </div>
+              </section>
+            ))}
 
-                      <ResultHeadline test={test} />
-
-                      {test.kind === "tep" ? (
-                        <div className="space-y-2">
-                          <p className="text-[11px] font-medium text-muted-foreground">Nueva evaluación</p>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                            {test.variables.map((variable, idx) => (
-                              <label
-                                key={`${variable}-${idx}`}
-                                className="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5"
-                              >
-                                <span className="text-xs text-foreground truncate" title={variable}>{variable}</span>
-                                <Input
-                                  type="number"
-                                  inputMode="numeric"
-                                  min={1}
-                                  max={10}
-                                  step={1}
-                                  placeholder="1-10"
-                                  aria-label={variable}
-                                  className="w-16 h-8 text-center flex-shrink-0"
-                                  value={tepValues[idx] ?? ""}
-                                  onChange={(e) => {
-                                    const value = e.target.value;
-                                    setTepValues((prev) => prev.map((v, i) => (i === idx ? value : v)));
-                                  }}
-                                />
-                              </label>
-                            ))}
-                          </div>
-                          <p className="text-xs text-muted-foreground">
-                            Resultado de esta evaluación:{" "}
-                            <span className="font-semibold text-foreground">{preview !== null ? formatPercent(preview) : "—"}</span>
-                          </p>
-                        </div>
-                      ) : (
-                        <div className="flex items-center justify-between gap-3">
-                          <p className="text-[11px] font-medium text-muted-foreground">Nueva evaluación</p>
-                          <div className="relative">
-                            <Input
-                              type="number"
-                              inputMode="decimal"
-                              min={0}
-                              max={100}
-                              step="0.1"
-                              placeholder="0-100"
-                              aria-label={`${test.name} (%)`}
-                              className="w-24 pr-7 text-right"
-                              value={percentages[test.exercise_id] ?? ""}
-                              onChange={(e) => {
-                                const value = e.target.value;
-                                setPercentages((prev) => ({ ...prev, [test.exercise_id]: value }));
-                              }}
-                            />
-                            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-muted-foreground pointer-events-none">%</span>
-                          </div>
-                        </div>
-                      )}
-
-                      <HistoryList test={test} onDelete={setPendingDelete} />
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          ))}
-
-          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3">
-            <p className="text-[11px] text-muted-foreground">
-              Cada vez que guardas se registra una evaluación nueva en el historial; solo se guardan las pruebas que llenaste.
-            </p>
-            <Button className="gap-2 w-full sm:w-auto" disabled={saving} onClick={save}>
-              <Save className="w-4 h-4" />{saving ? "Guardando..." : "Guardar evaluación"}
-            </Button>
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3">
+              <p className="text-[11px] text-muted-foreground">
+                Cada vez que guardas se registra una evaluación nueva en el historial; solo se guardan las pruebas que llenaste.
+              </p>
+              <Button className="gap-2 w-full sm:w-auto" disabled={saving} onClick={save}>
+                <Save className="w-4 h-4" />{saving ? "Guardando..." : "Guardar evaluación"}
+              </Button>
+            </div>
           </div>
-        </>
+
+          <div className="min-w-0 h-fit lg:sticky lg:top-5">
+            <PsychCharts key={evaluation.player.id} tests={evaluation.tests} />
+          </div>
+        </div>
       )}
 
       <AlertDialog open={!!pendingDelete} onOpenChange={(open) => !open && setPendingDelete(null)}>
