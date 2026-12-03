@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Card } from "@/components/ui/card";
@@ -21,9 +21,12 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContai
 import api from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
+import { BirthdayCelebration, BirthdayChip } from "@/components/BirthdayCelebration";
+import { getBirthdayInfo, isBirthdayDevForced, markCelebrationSeen, wasCelebrationSeen } from "@/lib/birthday";
 
 interface PlayerProfile {
   full_name: string;
+  birth_date: string | null;
   status: "pending" | "confirmed" | "rejected";
   category: { id: string; name: string } | null;
   group: { id: string; name: string } | null;
@@ -223,6 +226,23 @@ export default function Family() {
       .finally(() => { if (!cancelled) setProfileLoading(false); });
     return () => { cancelled = true; };
   }, []);
+
+  // ---- cumpleaños: celebración automática una vez al día (hora de Bogotá) ----
+  const birthday = useMemo(() => getBirthdayInfo(profile?.birth_date), [profile?.birth_date]);
+  const [celebrationOpen, setCelebrationOpen] = useState(false);
+  const closeCelebration = useCallback(() => setCelebrationOpen(false), []);
+
+  useEffect(() => {
+    if (!profile || !birthday.isBirthday) return;
+    // La simulación de desarrollo (?birthday=1) siempre abre y no marca el día como visto.
+    if (isBirthdayDevForced()) {
+      setCelebrationOpen(true);
+      return;
+    }
+    if (wasCelebrationSeen(birthday.todayKey)) return;
+    markCelebrationSeen(birthday.todayKey);
+    setCelebrationOpen(true);
+  }, [profile, birthday.isBirthday, birthday.todayKey]);
 
   // ---- estado de pago real (backend) ----
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatusDto | null>(null);
@@ -626,6 +646,7 @@ export default function Family() {
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-3 flex-wrap">
                   <h2 className="text-2xl font-display font-bold break-words min-w-0">{profile.full_name}</h2>
+                  {birthday.isBirthday && <BirthdayChip onClick={() => setCelebrationOpen(true)} />}
                   {profile.category ? (
                     <Badge className="bg-primary/15 text-primary border-0">{profile.category.name}</Badge>
                   ) : (
@@ -1332,6 +1353,15 @@ export default function Family() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {profile && birthday.isBirthday && (
+        <BirthdayCelebration
+          open={celebrationOpen}
+          onClose={closeCelebration}
+          fullName={profile.full_name}
+          age={birthday.age}
+        />
+      )}
 
       {/* Player Photo Zoom */}
       <Dialog open={photoZoomOpen} onOpenChange={setPhotoZoomOpen}>
