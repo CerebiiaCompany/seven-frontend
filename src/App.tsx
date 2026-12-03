@@ -5,6 +5,7 @@ import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { ProtectedRoute } from "@/components/ProtectedRoute";
+import { PwaInstallWizard } from "@/components/PwaInstallWizard";
 import Index from "./pages/Index.tsx";
 import Players from "./pages/Players.tsx";
 import PlayerProfile from "./pages/PlayerProfile.tsx";
@@ -36,6 +37,7 @@ const App = () => (
     <TooltipProvider>
       <Toaster />
       <Sonner />
+      <PwaInstallWizard />
       <BrowserRouter>
         <AuthProvider>
           <Routes>
