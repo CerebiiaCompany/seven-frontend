@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { isAxiosError } from "axios";
 import {
-  addMonths, format, getDate, getDay, getDaysInMonth, isSameMonth, parseISO, startOfMonth,
+  addMonths, format, getDate, getDay, getDaysInMonth, isSameDay, isSameMonth, parseISO, startOfMonth,
 } from "date-fns";
 import { es } from "date-fns/locale";
 import { DashboardLayout } from "@/components/DashboardLayout";
@@ -198,6 +198,8 @@ export default function CalendarPage() {
   const [events, setEvents] = useState<EventItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [denied, setDenied] = useState(false);
+  // Fecha real de hoy (zona local). Se refresca a medianoche para que el resaltado no quede en el día anterior.
+  const [today, setToday] = useState(() => new Date());
   const [selected, setSelected] = useState<EventItem | null>(null);
   const [birthdayPlayers, setBirthdayPlayers] = useState<BirthdayPlayer[]>([]);
   const [selectedBirthday, setSelectedBirthday] = useState<BirthdayItem | null>(null);
@@ -340,7 +342,13 @@ export default function CalendarPage() {
     }
   };
 
-  const today = new Date();
+  useEffect(() => {
+    const now = new Date();
+    const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const timer = window.setTimeout(() => setToday(new Date()), nextMidnight.getTime() - now.getTime() + 1000);
+    return () => window.clearTimeout(timer);
+  }, [today]);
+
   const daysInMonth = getDaysInMonth(monthDate);
   const firstDay = getDay(startOfMonth(monthDate));
   const isCurrentMonth = isSameMonth(monthDate, today);
@@ -663,11 +671,19 @@ export default function CalendarPage() {
               <div className="flex items-center justify-between mb-6">
                 <h2 className="text-xl font-semibold">{monthLabel}</h2>
                 <div className="flex gap-1">
-                  <Button variant="outline" size="icon" onClick={() => setMonthDate((d) => addMonths(d, -1))}>
+                  <Button variant="outline" size="icon" aria-label="Mes anterior" onClick={() => setMonthDate((d) => addMonths(d, -1))}>
                     <ChevronLeft className="w-4 h-4" />
                   </Button>
-                  <Button variant="outline" size="sm" onClick={() => setMonthDate(startOfMonth(new Date()))}>Hoy</Button>
-                  <Button variant="outline" size="icon" onClick={() => setMonthDate((d) => addMonths(d, 1))}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={isCurrentMonth}
+                    title={isCurrentMonth ? "Ya estás en el mes actual" : "Ir al mes actual"}
+                    onClick={() => setMonthDate(startOfMonth(new Date()))}
+                  >
+                    Hoy
+                  </Button>
+                  <Button variant="outline" size="icon" aria-label="Mes siguiente" onClick={() => setMonthDate((d) => addMonths(d, 1))}>
                     <ChevronRight className="w-4 h-4" />
                   </Button>
                 </div>
@@ -695,10 +711,13 @@ export default function CalendarPage() {
                     const visibleEvents = dayEvents.slice(0, 2 - visibleBirthdays.length);
                     const totalItems = dayEvents.length + dayBirthdays.length;
                     const hiddenItems = totalItems - visibleBirthdays.length - visibleEvents.length;
-                    const isToday = isCurrentMonth && day === today.getDate();
+                    // Comparación completa (año, mes y día): solo se resalta la fecha real de hoy, nunca el mismo número en otro mes.
+                    const isToday = isSameDay(new Date(monthDate.getFullYear(), monthDate.getMonth(), day), today);
                     return (
                       <motion.div
-                        key={day}
+                        key={`${monthDate.getFullYear()}-${monthDate.getMonth()}-${day}`}
+                        aria-current={isToday ? "date" : undefined}
+                        data-today={isToday || undefined}
                         whileHover={{ scale: 1.02 }}
                         onClick={() => {
                           if (totalItems > 1) setDayOpen(day);
