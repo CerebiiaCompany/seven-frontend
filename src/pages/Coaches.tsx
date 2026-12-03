@@ -12,13 +12,14 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   UserCog, Plus, Search, BookOpen, Dumbbell,
   Clock, Users, ChevronRight, Target, Layers,
-  GraduationCap, Flame, Shield, UserPlus, Brain, Copy
+  GraduationCap, Flame, Shield, UserPlus, Brain, Copy, IdCard
 } from "lucide-react";
 import api from "@/lib/api";
 import { toast } from "@/hooks/use-toast";
 import { toast as notify } from "sonner";
 import { UserAvatar } from "@/components/UserAvatar";
 import { AssignMethodologyStaffDialog } from "@/components/AssignMethodologyStaffDialog";
+import { ProfessionalCardViewer } from "@/components/ProfessionalCardViewer";
 import { useAuth } from "@/contexts/AuthContext";
 import {
   ApiExercise, EXERCISE_CATEGORIES, INTENSITIES, categoryLabel, intensityLabel, intensityColor,
@@ -33,6 +34,8 @@ interface ApiCoach {
   full_name: string;
   email: string;
   photo: string | null;
+  /** Solo psicólogos y solo visible para admin: URL de su tarjeta profesional. */
+  professional_card?: string | null;
   role: StaffRole;
   categories: string[];
 }
@@ -85,6 +88,8 @@ const Coaches = () => {
   const canCreateExercises = creatableExerciseCategories.length > 0;
   const defaultExerciseCategory = creatableExerciseCategories[0]?.value ?? EXERCISE_CATEGORIES[0].value;
   const [staff, setStaff] = useState<ApiCoach[]>([]);
+  const [cardViewerId, setCardViewerId] = useState<string | null>(null);
+  const cardViewerOwner = staff.find((s) => s.id === cardViewerId) ?? null;
   const [exercises, setExercises] = useState<ApiExercise[]>([]);
   const [search, setSearch] = useState("");
   const [showNewMethodology, setShowNewMethodology] = useState(false);
@@ -307,6 +312,16 @@ const Coaches = () => {
                             <span className="text-[11px] text-muted-foreground">Sin categoría/grupo a cargo aún</span>
                           )}
                         </div>
+                      )}
+                      {isAdmin && c.role === "psychologist" && c.professional_card && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 px-2 -ml-2 mt-1 gap-1.5 text-xs text-primary"
+                          onClick={() => setCardViewerId(c.id)}
+                        >
+                          <IdCard className="w-3.5 h-3.5" /> Ver tarjeta profesional
+                        </Button>
                       )}
                     </div>
                   </div>
@@ -636,6 +651,14 @@ const Coaches = () => {
           )}
         </DialogContent>
       </Dialog>
+
+      <ProfessionalCardViewer
+        open={cardViewerOwner !== null}
+        onOpenChange={(open) => { if (!open) setCardViewerId(null); }}
+        url={cardViewerOwner?.professional_card ?? null}
+        ownerName={cardViewerOwner?.full_name}
+        onRefresh={loadStaff}
+      />
     </DashboardLayout>
   );
 };

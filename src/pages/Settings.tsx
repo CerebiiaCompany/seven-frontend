@@ -26,6 +26,7 @@ import { VenuesPanel } from "@/components/VenuesPanel";
 import { ClubLogoUploader } from "@/components/ClubLogoUploader";
 import { AvatarPhotoUploader } from "@/components/AvatarPhotoUploader";
 import { PasswordField } from "@/components/PasswordField";
+import { ProfessionalCardPanel } from "@/components/ProfessionalCardPanel";
 import { PasswordRequirementsChecklist } from "@/components/PasswordRequirementsChecklist";
 import { evaluatePassword } from "@/lib/passwordRequirements";
 import api from "@/lib/api";
@@ -280,6 +281,7 @@ function ProfileOnlySettings({ user }: { user: AuthUser }) {
         <ProfileCard user={user} />
 
         {user.role === "player" && <PlayerRegistrationCard />}
+        {user.role === "psychologist" && <ProfessionalCardPanel />}
 
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25, delay: 0.05 }}>
           <SecurityPanel />
