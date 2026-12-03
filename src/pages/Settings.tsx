@@ -17,7 +17,7 @@ import {
 import { toast } from "@/hooks/use-toast";
 import {
   Building2, MapPin, Users, Bell, Shield, Save, UserCheck,
-  Mail, Phone, User as UserIcon, Loader2, Lock, type LucideIcon,
+  Mail, Phone, User as UserIcon, Loader2, Lock, FileText, type LucideIcon,
 } from "lucide-react";
 import { RegistrationsPanel } from "@/components/RegistrationsPanel";
 import { CategoriesPanel } from "@/components/CategoriesPanel";
@@ -30,6 +30,9 @@ import { PasswordRequirementsChecklist } from "@/components/PasswordRequirements
 import { evaluatePassword } from "@/lib/passwordRequirements";
 import api from "@/lib/api";
 import { useAuth, type AuthUser } from "@/contexts/AuthContext";
+import { PlayerRegistrationDetails } from "@/components/PlayerRegistrationDetails";
+import { mapApiDetails } from "@/lib/playerDetails";
+import type { ApiPlayer, PlayerDetails } from "@/pages/Players";
 
 const ROLE_LABELS: Record<AuthUser["role"], string> = {
   admin: "Admin",
@@ -211,6 +214,54 @@ function ProfileCard({ user }: { user: AuthUser }) {
 }
 
 /**
+ * Ficha de inscripción del propio deportista (rol player): todo lo que
+ * diligenció al registrarse — datos personales, documento, datos físicos,
+ * deportivo, acudiente y salud — desde `GET /players/me/`.
+ */
+function PlayerRegistrationCard() {
+  const [details, setDetails] = useState<PlayerDetails | null>(null);
+  const [state, setState] = useState<"loading" | "ready" | "missing" | "error">("loading");
+
+  useEffect(() => {
+    let cancelled = false;
+    api.get<ApiPlayer>("/players/me/")
+      .then(({ data }) => {
+        if (cancelled) return;
+        setDetails(mapApiDetails(data));
+        setState("ready");
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        // 404 = la cuenta no tiene ficha de deportista (no es un error).
+        setState(isAxiosError(error) && error.response?.status === 404 ? "missing" : "error");
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  if (state === "missing") return null;
+
+  return (
+    <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25, delay: 0.03 }}>
+      <Card className="p-4 sm:p-6 min-w-0">
+        <div className="flex items-center gap-2 mb-4">
+          <FileText className="w-4 h-4 text-primary shrink-0" />
+          <h2 className="font-display font-semibold text-foreground">Datos de inscripción</h2>
+        </div>
+        {state === "loading" ? (
+          <div className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
+            <Loader2 className="w-4 h-4 animate-spin" /> Cargando datos de inscripción...
+          </div>
+        ) : state === "error" || !details ? (
+          <p className="text-sm text-muted-foreground py-4">No se pudieron cargar los datos de inscripción.</p>
+        ) : (
+          <PlayerRegistrationDetails details={details} variant="self" />
+        )}
+      </Card>
+    </motion.div>
+  );
+}
+
+/**
  * Perfil de solo lectura para Jugador (también representa a los padres) y
  * Aux. Admin: en `/settings` solo ven sus propios datos, nunca la
  * configuración administrativa del club (esa queda detrás de `IsAdminRole`
@@ -227,6 +278,8 @@ function ProfileOnlySettings({ user }: { user: AuthUser }) {
         </div>
 
         <ProfileCard user={user} />
+
+        {user.role === "player" && <PlayerRegistrationCard />}
 
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25, delay: 0.05 }}>
           <SecurityPanel />

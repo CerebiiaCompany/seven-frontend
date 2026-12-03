@@ -472,9 +472,9 @@ export default function Family() {
           ) : !profile ? (
             <p className="text-sm text-muted-foreground text-center py-6">Esta cuenta no tiene un perfil de deportista asociado.</p>
           ) : (
-            <div className="flex items-center gap-6">
+            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 sm:gap-6 min-w-0">
               <Avatar
-                className={cn("w-20 h-20 border-4 border-primary/20", user?.photo && "cursor-pointer")}
+                className={cn("w-20 h-20 border-4 border-primary/20 shrink-0", user?.photo && "cursor-pointer")}
                 onClick={() => user?.photo && setPhotoZoomOpen(true)}
               >
                 {user?.photo && <AvatarImage src={user.photo} alt={profile.full_name} className="object-cover" />}
@@ -482,9 +482,9 @@ export default function Family() {
                   {profile.full_name.split(" ").filter(Boolean).slice(0, 2).map((n) => n[0]).join("").toUpperCase()}
                 </AvatarFallback>
               </Avatar>
-              <div className="flex-1">
+              <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-3 flex-wrap">
-                  <h2 className="text-2xl font-display font-bold">{profile.full_name}</h2>
+                  <h2 className="text-2xl font-display font-bold break-words min-w-0">{profile.full_name}</h2>
                   {profile.category ? (
                     <Badge className="bg-primary/15 text-primary border-0">{profile.category.name}</Badge>
                   ) : (
@@ -500,7 +500,7 @@ export default function Family() {
                       ? "Inscripción rechazada"
                       : "Deportista confirmado"}
                 </p>
-                <div className="flex gap-6 mt-3">
+                <div className="grid grid-cols-2 sm:flex gap-x-6 gap-y-3 mt-3">
                   <div>
                     <p className="text-xs text-muted-foreground">Rating actual</p>
                     <p className="text-xl font-bold text-primary">8.7</p>

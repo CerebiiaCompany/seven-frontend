@@ -10,6 +10,10 @@ import type { PlayerDetails } from "@/pages/Players";
 // Los datos sensibles (documento, dirección, acudiente, salud/emergencia)
 // solo se muestran a administración (admin / aux_admin) y al propio
 // deportista; el cuerpo técnico (entrenador, psicólogo) ve el resto.
+//
+// `variant="self"` es la vista del propio deportista (Portal Futbolista):
+// ve todas las secciones, pero no los datos internos de la revisión
+// ("Revisado por" y "Nota interna"), que `/players/me/` no devuelve.
 // ---------------------------------------------------------------------------
 
 const EMPTY = "—";
@@ -118,12 +122,14 @@ const ExternalLink = ({ href, children }: { href: string; children: ReactNode })
   </a>
 );
 
-interface Props {
-  details: PlayerDetails;
-  canSeeSensitive: boolean;
-}
+type Props =
+  | { details: PlayerDetails; variant?: "staff"; canSeeSensitive: boolean }
+  | { details: PlayerDetails; variant: "self"; canSeeSensitive?: never };
 
-export function PlayerRegistrationDetails({ details: d, canSeeSensitive }: Props) {
+export function PlayerRegistrationDetails(props: Props) {
+  const { details: d } = props;
+  const isSelf = props.variant === "self";
+  const canSeeSensitive = isSelf || props.canSeeSensitive === true;
   const age = ageFrom(d.birthDate);
   const birth = formatDate(d.birthDate);
 
@@ -178,9 +184,9 @@ export function PlayerRegistrationDetails({ details: d, canSeeSensitive }: Props
         <Section icon={ClipboardList} title="Inscripción">
           <Field label="Estado" value={STATUS_LABELS[d.status] ?? d.status} />
           <Field label="Fecha de inscripción" value={formatDateTime(d.createdAt)} />
-          <Field label="Revisado por" value={d.reviewedByName ?? ""} />
+          {!isSelf && <Field label="Revisado por" value={d.reviewedByName ?? ""} />}
           <Field label="Fecha de revisión" value={formatDateTime(d.reviewedAt)} />
-          <Field label="Nota interna" value={d.reviewNote} wide />
+          {!isSelf && <Field label="Nota interna" value={d.reviewNote} wide />}
         </Section>
 
         {canSeeSensitive && (

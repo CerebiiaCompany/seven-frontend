@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { UserAvatar } from "@/components/UserAvatar";
 import api from "@/lib/api";
+import { mapApiDetails } from "@/lib/playerDetails";
 
 // ---------------------------------------------------------------------------
 // Tipos compartidos con PlayerProfile.tsx (trazabilidad de posición y ficha
@@ -89,7 +90,7 @@ export interface PlayerDetails {
   createdAt: string;
 }
 
-interface ApiPlayer {
+export interface ApiPlayer {
   id: string;
   slug: string;
   full_name: string;
@@ -127,6 +128,7 @@ interface ApiPlayer {
   medical_has_respiratory_disease?: boolean | null;
   medical_is_healthy_and_fit?: boolean | null;
   medical_notes?: string;
+  // Ausentes en `/players/me/` (datos internos de la revisión).
   review_note?: string;
   reviewed_by_name?: string | null;
   reviewed_at?: string | null;
@@ -193,48 +195,6 @@ const mapApiPlayer = (r: ApiPlayer): Player => ({
 // Trae un deportista puntual desde el backend (no depende de haber pasado
 // antes por el listado): así /players/:slug (o un UUID antiguo) funciona también en un refresh
 // o al llegar por link directo.
-const numberOrNull = (value: string | number | null | undefined) =>
-  value === null || value === undefined || value === "" ? null : String(value);
-
-const mapApiDetails = (r: ApiPlayer): PlayerDetails => ({
-  fullName: r.full_name || "",
-  email: r.email || "",
-  phoneNumber: r.phone_number || "",
-  photo: r.photo,
-  birthDate: r.birth_date || null,
-  sex: r.sex ?? "",
-  documentType: r.document_type ?? "",
-  documentId: r.document_id || "",
-  city: r.city || "",
-  address: r.address ?? "",
-  weightKg: numberOrNull(r.weight_kg),
-  heightCm: numberOrNull(r.height_cm),
-  shirtSize: r.shirt_size ?? "",
-  hasPreviousClub: r.has_previous_club ?? null,
-  previousClub: r.previous_club ?? "",
-  modality: r.modality ?? "",
-  guardianName: r.guardian_name || "",
-  guardianRelationship: r.guardian_relationship ?? "",
-  guardianPhone: r.guardian_phone ?? "",
-  guardianEmail: r.guardian_email ?? "",
-  guardianDocumentType: r.guardian_document_type ?? "",
-  guardianDocumentId: r.guardian_document_id ?? "",
-  emergencyContact: r.emergency_contact ?? "",
-  hasMedicalInsurance: r.has_medical_insurance ?? null,
-  medicalHasIllnessOrAccident: r.medical_has_illness_or_accident ?? null,
-  medicalHasRespiratoryDisease: r.medical_has_respiratory_disease ?? null,
-  medicalIsHealthyAndFit: r.medical_is_healthy_and_fit ?? null,
-  medicalNotes: r.medical_notes ?? "",
-  status: r.status,
-  category: r.category?.name ?? null,
-  group: r.group?.name ?? null,
-  position: r.position || "",
-  reviewNote: r.review_note ?? "",
-  reviewedByName: r.reviewed_by_name ?? null,
-  reviewedAt: r.reviewed_at ?? null,
-  createdAt: r.created_at,
-});
-
 export const fetchPlayer = async (idOrSlug: string): Promise<Player> => {
   const { data } = await api.get<ApiPlayer>(`/players/${encodeURIComponent(idOrSlug)}/`);
   const player = mapApiPlayer(data);
