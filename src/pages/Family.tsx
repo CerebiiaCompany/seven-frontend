@@ -15,7 +15,7 @@ import { toast } from "@/hooks/use-toast";
 import {
   Trophy, TrendingUp, Calendar, MessageSquare, Bell, CreditCard,
   Star, Target, Activity, ChevronRight, CheckCircle2, Clock, Plus, Trash2, Loader2, MapPin,
-  AlertTriangle, ExternalLink
+  AlertTriangle, ExternalLink, UserCheck, UserX, CheckCheck
 } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Area, AreaChart } from "recharts";
 import api from "@/lib/api";
@@ -42,7 +42,39 @@ interface TrainingEvent {
   coach_name: string | null;
   status: "scheduled" | "completed" | "cancelled";
   notes: string;
+  /** Solo partidos con convocatoria: estado del propio deportista. */
+  my_call_up?: "convocado" | "no_convocado" | null;
 }
+
+/** Notificación in-app (GET /notifications/). */
+interface NotificationDto {
+  id: string;
+  kind: "match_call_up";
+  title: string;
+  message: string;
+  training_session_id: string | null;
+  data: { selected?: boolean };
+  is_read: boolean;
+  read_at: string | null;
+  created_at: string;
+}
+
+function timeAgo(iso: string) {
+  const minutes = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+  if (minutes < 1) return "Ahora";
+  if (minutes < 60) return `Hace ${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `Hace ${hours} h`;
+  const days = Math.round(hours / 24);
+  if (days === 1) return "Ayer";
+  if (days < 7) return `Hace ${days} días`;
+  return new Date(iso).toLocaleDateString("es-CO", { day: "numeric", month: "short" });
+}
+
+const CALL_UP_UI = {
+  convocado: { label: "Convocado", className: "bg-primary/15 text-primary border-0", icon: UserCheck },
+  no_convocado: { label: "No convocado", className: "bg-muted text-muted-foreground border-0", icon: UserX },
+} as const;
 
 const EVENT_TYPE_LABELS: Record<TrainingEvent["event_type"], string> = {
   training: "Entrenamiento",
@@ -160,13 +192,6 @@ const initialGoals: Goal[] = [
   { label: "Pases completados", current: 87, total: 100 },
 ];
 
-const notifications = [
-  { type: "match", icon: Trophy, text: "Próximo partido vs. Real Cali el 19 de Abril a las 10:00", time: "Hace 1h" },
-  { type: "payment", icon: CreditCard, text: "Recordatorio: pago mensual de Mayo vence el 5 de mayo", time: "Hace 5h" },
-  { type: "achievement", icon: Star, text: "¡Nuevo logro desbloqueado: 10 partidos consecutivos como titular!", time: "Ayer" },
-  { type: "message", icon: MessageSquare, text: "Nuevo comentario del entrenador Carlos Mendoza", time: "Hace 2 días" },
-];
-
 export default function Family() {
   const { user } = useAuth();
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
@@ -278,6 +303,84 @@ export default function Family() {
       .finally(() => { if (!cancelled) setEventsLoading(false); });
     return () => { cancelled = true; };
   }, [hasCategory, hasGroup]);
+
+  // ---- notificaciones in-app (backend) ----
+  const [notifications, setNotifications] = useState<NotificationDto[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [notificationsLoading, setNotificationsLoading] = useState(true);
+  const [notificationsError, setNotificationsError] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+
+  const loadNotifications = useCallback(() => {
+    setNotificationsError(false);
+    return api.get<{ results: NotificationDto[]; unread_count: number }>("/notifications/")
+      .then(({ data }) => {
+        setNotifications(data.results);
+        setUnreadCount(data.unread_count);
+      })
+      .catch(() => setNotificationsError(true))
+      .finally(() => setNotificationsLoading(false));
+  }, []);
+
+  useEffect(() => {
+    loadNotifications();
+    const onVisible = () => { if (document.visibilityState === "visible") loadNotifications(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [loadNotifications]);
+
+  const markNotificationRead = (n: NotificationDto) => {
+    if (n.is_read) return;
+    setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, is_read: true } : x)));
+    setUnreadCount((c) => Math.max(0, c - 1));
+    api.post(`/notifications/${n.id}/read/`).catch(() => loadNotifications());
+  };
+
+  const markAllNotificationsRead = () => {
+    setNotifications((prev) => prev.map((x) => ({ ...x, is_read: true })));
+    setUnreadCount(0);
+    api.post("/notifications/read-all/").catch(() => loadNotifications());
+  };
+
+  const openNotification = (n: NotificationDto) => {
+    markNotificationRead(n);
+    const event = n.training_session_id ? events.find((e) => e.id === n.training_session_id) : undefined;
+    if (event) {
+      setNotificationsOpen(false);
+      setSelectedEvent(event);
+    }
+  };
+
+  const renderNotification = (n: NotificationDto) => {
+    const selected = n.data?.selected;
+    const Icon = n.kind === "match_call_up" ? (selected ? UserCheck : UserX) : Bell;
+    return (
+      <button
+        key={n.id}
+        type="button"
+        onClick={() => openNotification(n)}
+        className={cn(
+          "w-full text-left flex gap-3 p-2 -mx-2 rounded-lg transition-colors hover:bg-muted/50",
+          !n.is_read && "bg-primary/5",
+        )}
+      >
+        <div className={cn(
+          "w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0",
+          selected === false ? "bg-muted" : "bg-primary/10",
+        )}>
+          <Icon className={cn("w-4 h-4", selected === false ? "text-muted-foreground" : "text-primary")} />
+        </div>
+        <div className="flex-1 min-w-0">
+          <p className="text-xs font-semibold flex items-center gap-1.5">
+            {n.title}
+            {!n.is_read && <span className="w-1.5 h-1.5 rounded-full bg-destructive" aria-label="sin leer" />}
+          </p>
+          <p className="text-xs leading-relaxed text-foreground/80">{n.message}</p>
+          <p className="text-[10px] text-muted-foreground mt-1">{timeAgo(n.created_at)}</p>
+        </div>
+      </button>
+    );
+  };
 
   const [evolution] = useState(initialEvolution);
   const [goals, setGoals] = useState<Goal[]>(initialGoals);
@@ -454,10 +557,14 @@ export default function Family() {
           <div>
             <h1 className="text-2xl sm:text-3xl font-display font-bold">Bienvenido, {user?.full_name || "Futbolista"}</h1>
           </div>
-          <Button variant="outline" className="gap-2 relative">
+          <Button variant="outline" className="gap-2 relative self-start sm:self-auto" onClick={() => setNotificationsOpen(true)}>
             <Bell className="w-4 h-4" />
             Notificaciones
-            <Badge className="absolute -top-1.5 -right-1.5 h-5 w-5 p-0 flex items-center justify-center bg-destructive">4</Badge>
+            {unreadCount > 0 && (
+              <Badge className="absolute -top-1.5 -right-1.5 h-5 min-w-5 px-1 flex items-center justify-center bg-destructive">
+                {unreadCount > 99 ? "99+" : unreadCount}
+              </Badge>
+            )}
           </Button>
         </div>
 
@@ -685,22 +792,30 @@ export default function Family() {
           {/* Sidebar column */}
           <div className="space-y-4">
             <Card className="p-5">
-              <h3 className="font-semibold mb-3 flex items-center gap-2">
-                <Bell className="w-4 h-4 text-primary" /> Notificaciones
-              </h3>
-              <div className="space-y-3">
-                {notifications.map((n, i) => (
-                  <div key={i} className="flex gap-3 pb-3 border-b last:border-0 last:pb-0">
-                    <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center flex-shrink-0">
-                      <n.icon className="w-4 h-4 text-primary" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-xs leading-relaxed">{n.text}</p>
-                      <p className="text-[10px] text-muted-foreground mt-1">{n.time}</p>
-                    </div>
-                  </div>
-                ))}
+              <div className="flex items-center justify-between mb-3 gap-2">
+                <h3 className="font-semibold flex items-center gap-2">
+                  <Bell className="w-4 h-4 text-primary" /> Notificaciones
+                </h3>
+                {notifications.length > 0 && (
+                  <button type="button" className="text-xs text-primary hover:underline" onClick={() => setNotificationsOpen(true)}>
+                    Ver todas
+                  </button>
+                )}
               </div>
+              {notificationsLoading ? (
+                <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted-foreground">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> Cargando notificaciones...
+                </div>
+              ) : notificationsError ? (
+                <p className="text-xs text-muted-foreground py-4 text-center">
+                  No se pudieron cargar las notificaciones.{" "}
+                  <button type="button" className="underline" onClick={loadNotifications}>Reintentar</button>
+                </p>
+              ) : notifications.length === 0 ? (
+                <p className="text-xs text-muted-foreground py-4 text-center">No tienes notificaciones por ahora.</p>
+              ) : (
+                <div className="space-y-1">{notifications.slice(0, 4).map(renderNotification)}</div>
+              )}
             </Card>
 
             <Card className="p-5">
@@ -809,6 +924,14 @@ export default function Family() {
                           <p className="text-xs font-medium truncate">{e.title}</p>
                           <p className="text-[10px] text-muted-foreground flex items-center gap-1">
                             <Clock className="w-2.5 h-2.5" /> {eventTime(e.scheduled_at)}
+                            {e.my_call_up && (
+                              <span className={cn(
+                                "ml-1 font-medium",
+                                e.my_call_up === "convocado" ? "text-primary" : "text-muted-foreground",
+                              )}>
+                                · {CALL_UP_UI[e.my_call_up].label}
+                              </span>
+                            )}
                           </p>
                         </div>
                         <ChevronRight className="w-4 h-4 text-muted-foreground" />
@@ -821,6 +944,28 @@ export default function Family() {
           </div>
         </div>
       </div>
+
+      {/* Notifications Dialog */}
+      <Dialog open={notificationsOpen} onOpenChange={setNotificationsOpen}>
+        <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><Bell className="w-5 h-5 text-primary" /> Notificaciones</DialogTitle>
+            <DialogDescription>
+              {unreadCount > 0 ? `${unreadCount} sin leer` : "Estás al día con tus notificaciones."}
+            </DialogDescription>
+          </DialogHeader>
+          {unreadCount > 0 && (
+            <Button size="sm" variant="outline" className="gap-1.5 self-start" onClick={markAllNotificationsRead}>
+              <CheckCheck className="w-3.5 h-3.5" /> Marcar todas como leídas
+            </Button>
+          )}
+          {notifications.length === 0 ? (
+            <p className="text-sm text-muted-foreground text-center py-6">No tienes notificaciones por ahora.</p>
+          ) : (
+            <div className="space-y-1 px-2">{notifications.map(renderNotification)}</div>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Payment history Dialog */}
       <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
@@ -1156,6 +1301,18 @@ export default function Family() {
                   <span className="text-muted-foreground">Tipo</span>
                   <Badge variant="outline">{EVENT_TYPE_LABELS[selectedEvent.event_type]}</Badge>
                 </div>
+                {selectedEvent.my_call_up && (() => {
+                  const ui = CALL_UP_UI[selectedEvent.my_call_up];
+                  const CallUpIcon = ui.icon;
+                  return (
+                    <div className="flex items-center justify-between">
+                      <span className="text-muted-foreground">Convocatoria</span>
+                      <Badge className={cn("gap-1", ui.className)}>
+                        <CallUpIcon className="w-3 h-3" /> {ui.label}
+                      </Badge>
+                    </div>
+                  );
+                })()}
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">Hora</span>
                   <span className="font-medium">{eventTime(selectedEvent.scheduled_at)}</span>

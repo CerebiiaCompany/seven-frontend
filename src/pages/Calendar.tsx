@@ -16,12 +16,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   ChevronLeft, ChevronRight, Plus, MapPin, Clock, Users,
-  Trophy, Dumbbell, ClipboardCheck, Pencil, Trash2, CalendarDays, Cake,
+  Trophy, Dumbbell, ClipboardCheck, Pencil, Trash2, CalendarDays, Cake, UserCheck, Loader2,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
 import api from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
+import { MatchCallUpPicker, type CallUpPlayer } from "@/components/MatchCallUpPicker";
 
 interface EventItem {
   id: string;
@@ -35,6 +36,22 @@ interface EventItem {
   group?: string;
   notes?: string;
 }
+
+interface CallUpDetail {
+  has_call_up: boolean;
+  selected_count: number;
+  players: CallUpPlayer[];
+}
+
+const apiErrorMessage = (error: unknown) => {
+  if (!isAxiosError(error)) return null;
+  const data = error.response?.data as { error?: { message?: string; details?: Record<string, unknown> } } | undefined;
+  const details = data?.error?.details;
+  const convocados = details?.convocados;
+  if (Array.isArray(convocados) && typeof convocados[0] === "string") return convocados[0];
+  if (typeof convocados === "string") return convocados;
+  return data?.error?.message ?? null;
+};
 
 interface ApiTrainingSession {
   id: string;
@@ -190,6 +207,18 @@ export default function CalendarPage() {
   const [venues, setVenues] = useState<VenueOption[]>([]);
   const [venuesLoading, setVenuesLoading] = useState(false);
   const [venuesError, setVenuesError] = useState(false);
+  // Convocatoria (solo partidos): deportistas de la categoría/grupo elegidos.
+  const [callUpPlayers, setCallUpPlayers] = useState<CallUpPlayer[]>([]);
+  const [callUpLoading, setCallUpLoading] = useState(false);
+  const [callUpError, setCallUpError] = useState(false);
+  const [convocados, setConvocados] = useState<Set<string>>(new Set());
+  // Convocatoria en el detalle de un partido ya creado.
+  const [detailCallUp, setDetailCallUp] = useState<CallUpDetail | null>(null);
+  const [detailCallUpLoading, setDetailCallUpLoading] = useState(false);
+  const [detailCallUpError, setDetailCallUpError] = useState(false);
+  const [editingCallUp, setEditingCallUp] = useState(false);
+  const [editConvocados, setEditConvocados] = useState<Set<string>>(new Set());
+  const [savingCallUp, setSavingCallUp] = useState(false);
 
   // Mismo catálogo de sedes que Configuración del club > Sedes (`/venues/`).
   const loadVenues = useCallback(async () => {
@@ -232,6 +261,80 @@ export default function CalendarPage() {
     () => categories.find((c) => c.id === form.categoryId) ?? null,
     [categories, form.categoryId]
   );
+
+  const isMatch = form.type === "match";
+  // Con grupos, la convocatoria espera a que se elija el grupo (el roster es del grupo).
+  const callUpReady = isMatch && !!selectedCategory && (selectedCategory.groups.length === 0 || !!form.groupId);
+
+  const loadCallUpPlayers = useCallback(async () => {
+    if (!callUpReady) return;
+    setCallUpLoading(true);
+    setCallUpError(false);
+    try {
+      const { data } = await api.get<CallUpPlayer[]>("/training-sessions/eligible-players/", {
+        params: { category: form.categoryId, group: form.groupId || undefined },
+      });
+      setCallUpPlayers(data);
+    } catch {
+      setCallUpError(true);
+      setCallUpPlayers([]);
+    } finally {
+      setCallUpLoading(false);
+    }
+  }, [callUpReady, form.categoryId, form.groupId]);
+
+  // Cambiar de categoría/grupo (o de tipo) limpia la selección y recarga el roster.
+  useEffect(() => {
+    setConvocados(new Set());
+    setCallUpPlayers([]);
+    if (createOpen && callUpReady) loadCallUpPlayers();
+  }, [createOpen, callUpReady, loadCallUpPlayers]);
+
+  const loadDetailCallUp = useCallback(async (id: string) => {
+    setDetailCallUpLoading(true);
+    setDetailCallUpError(false);
+    try {
+      const { data } = await api.get<CallUpDetail>(`/training-sessions/${id}/call-up/`);
+      setDetailCallUp(data);
+    } catch {
+      setDetailCallUpError(true);
+    } finally {
+      setDetailCallUpLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setDetailCallUp(null);
+    setEditingCallUp(false);
+    if (selected?.type === "match") loadDetailCallUp(selected.id);
+  }, [selected, loadDetailCallUp]);
+
+  const startEditCallUp = () => {
+    if (!detailCallUp) return;
+    setEditConvocados(new Set(detailCallUp.players.filter((p) => p.selected).map((p) => p.player_id)));
+    setEditingCallUp(true);
+  };
+
+  const saveCallUp = async () => {
+    if (!selected) return;
+    if (editConvocados.size === 0) {
+      toast.error("Selecciona al menos un convocado");
+      return;
+    }
+    setSavingCallUp(true);
+    try {
+      const { data } = await api.put<CallUpDetail>(`/training-sessions/${selected.id}/call-up/`, {
+        convocados: Array.from(editConvocados),
+      });
+      setDetailCallUp(data);
+      setEditingCallUp(false);
+      toast.success("Convocatoria actualizada", { description: "Se notificó a los deportistas cuyo estado cambió." });
+    } catch (error) {
+      toast.error(apiErrorMessage(error) || "No se pudo guardar la convocatoria");
+    } finally {
+      setSavingCallUp(false);
+    }
+  };
 
   const today = new Date();
   const daysInMonth = getDaysInMonth(monthDate);
@@ -317,6 +420,10 @@ export default function CalendarPage() {
       toast.error("Selecciona el grupo del evento");
       return;
     }
+    if (isMatch && convocados.size === 0) {
+      toast.error("Selecciona al menos un deportista convocado para el partido");
+      return;
+    }
     setSaving(true);
     try {
       const scheduledAt = new Date(`${form.date}T${form.time}`).toISOString();
@@ -327,20 +434,21 @@ export default function CalendarPage() {
         venue_id: form.venueId || null,
         category_id: form.categoryId,
         group_id: form.groupId || null,
+        ...(isMatch ? { convocados: Array.from(convocados) } : {}),
       });
       const created = mapEvent(data);
       const createdMonth = parseISO(data.scheduled_at);
       if (isSameMonth(createdMonth, monthDate)) {
         setEvents((prev) => [...prev, created]);
       }
-      toast.success("Evento creado");
+      toast.success(
+        "Evento creado",
+        isMatch ? { description: "Se notificó a los deportistas de la categoría si fueron convocados o no." } : undefined,
+      );
       setCreateOpen(false);
       setForm(emptyForm);
     } catch (error) {
-      const message = isAxiosError(error)
-        ? (error.response?.data as { error?: { message?: string } } | undefined)?.error?.message
-        : null;
-      toast.error(message || "No se pudo crear el evento");
+      toast.error(apiErrorMessage(error) || "No se pudo crear el evento");
     } finally {
       setSaving(false);
     }
@@ -387,7 +495,7 @@ export default function CalendarPage() {
                   <Plus className="w-4 h-4" /> Nuevo evento
                 </Button>
               </DialogTrigger>
-              <DialogContent>
+              <DialogContent className="max-h-[90vh] overflow-y-auto">
                 <DialogHeader>
                   <DialogTitle>Crear evento</DialogTitle>
                 </DialogHeader>
@@ -501,6 +609,32 @@ export default function CalendarPage() {
                       </p>
                     ) : null}
                   </div>
+                  {isMatch && (
+                    <div className="space-y-2 rounded-lg border border-[hsl(var(--kpi-amber)/0.35)] bg-[hsl(var(--kpi-amber)/0.05)] p-3">
+                      <div>
+                        <Label className="flex items-center gap-1.5">
+                          <UserCheck className="w-4 h-4 text-[hsl(var(--kpi-amber))]" /> Convocatoria
+                        </Label>
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          Elige los convocados de la categoría. Cada deportista recibirá una notificación indicando si fue convocado o no.
+                        </p>
+                      </div>
+                      {!callUpReady ? (
+                        <p className="text-xs text-muted-foreground">
+                          {selectedCategory ? "Selecciona el grupo para ver sus deportistas." : "Selecciona primero una categoría."}
+                        </p>
+                      ) : (
+                        <MatchCallUpPicker
+                          players={callUpPlayers}
+                          loading={callUpLoading}
+                          error={callUpError}
+                          onRetry={loadCallUpPlayers}
+                          selected={convocados}
+                          onChange={setConvocados}
+                        />
+                      )}
+                    </div>
+                  )}
                   <Button
                     className="w-full"
                     onClick={createEvent}
@@ -731,7 +865,7 @@ export default function CalendarPage() {
 
       {/* Event detail popup */}
       <Dialog open={!!selected} onOpenChange={(o) => !o && setSelected(null)}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto">
           {selected && (
             <>
               <DialogHeader>
@@ -767,6 +901,63 @@ export default function CalendarPage() {
                 </div>
                 {selected.notes && (
                   <div className="p-3 rounded-lg bg-muted/40 text-sm text-muted-foreground">{selected.notes}</div>
+                )}
+                {selected.type === "match" && (
+                  <div className="p-3 rounded-lg border space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs text-muted-foreground flex items-center gap-1">
+                        <UserCheck className="w-3 h-3" /> Convocatoria
+                        {detailCallUp?.has_call_up && (
+                          <span className="ml-1 font-semibold text-foreground">
+                            {detailCallUp.selected_count} de {detailCallUp.players.length}
+                          </span>
+                        )}
+                      </p>
+                      {detailCallUp && !editingCallUp && detailCallUp.players.length > 0 && (
+                        <Button size="sm" variant="ghost" className="h-7 px-2 text-xs gap-1" onClick={startEditCallUp}>
+                          <Pencil className="w-3 h-3" /> {detailCallUp.has_call_up ? "Editar" : "Convocar"}
+                        </Button>
+                      )}
+                    </div>
+                    {detailCallUpLoading ? (
+                      <p className="text-xs text-muted-foreground flex items-center gap-1.5">
+                        <Loader2 className="w-3 h-3 animate-spin" /> Cargando convocatoria...
+                      </p>
+                    ) : detailCallUpError ? (
+                      <p className="text-xs text-destructive">
+                        No se pudo cargar la convocatoria.{" "}
+                        <button type="button" className="underline" onClick={() => loadDetailCallUp(selected.id)}>Reintentar</button>
+                      </p>
+                    ) : !detailCallUp ? null : editingCallUp ? (
+                      <div className="space-y-2">
+                        <MatchCallUpPicker
+                          players={detailCallUp.players}
+                          loading={false}
+                          error={false}
+                          onRetry={() => loadDetailCallUp(selected.id)}
+                          selected={editConvocados}
+                          onChange={setEditConvocados}
+                          lockedIn={new Set(detailCallUp.players.filter((p) => p.selected).map((p) => p.player_id))}
+                        />
+                        <div className="flex gap-2">
+                          <Button size="sm" className="flex-1" onClick={saveCallUp} disabled={savingCallUp}>
+                            {savingCallUp ? "Guardando..." : "Guardar convocatoria"}
+                          </Button>
+                          <Button size="sm" variant="outline" onClick={() => setEditingCallUp(false)} disabled={savingCallUp}>
+                            Cancelar
+                          </Button>
+                        </div>
+                      </div>
+                    ) : !detailCallUp.has_call_up ? (
+                      <p className="text-xs text-muted-foreground">Este partido aún no tiene convocatoria.</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {detailCallUp.players.filter((p) => p.selected).map((p) => (
+                          <Badge key={p.player_id} variant="outline" className="text-xs font-normal">{p.full_name}</Badge>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
                 <div className="flex flex-wrap gap-2 pt-1">
                   <Button size="sm" className="gap-2 flex-1" asChild>
