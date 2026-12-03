@@ -15,7 +15,7 @@ import { toast } from "@/hooks/use-toast";
 import {
   Trophy, TrendingUp, Calendar, MessageSquare, Bell, CreditCard,
   Star, Target, Activity, ChevronRight, CheckCircle2, Clock, Plus, Trash2, Loader2, MapPin,
-  AlertTriangle, ExternalLink, UserCheck, UserX, CheckCheck, CalendarX
+  AlertTriangle, ExternalLink, UserCheck, UserX, CheckCheck, CalendarX, Banknote
 } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Area, AreaChart } from "recharts";
 import api from "@/lib/api";
@@ -52,7 +52,7 @@ interface TrainingEvent {
 /** Notificación in-app (GET /notifications/). */
 interface NotificationDto {
   id: string;
-  kind: "match_call_up" | "match_cancelled";
+  kind: "match_call_up" | "match_cancelled" | "payment_received";
   title: string;
   message: string;
   training_session_id: string | null;
@@ -123,8 +123,13 @@ interface PaymentStatusDto {
   next_due: { period: string; due_date: string } | null;
   last_payment: {
     id: string; concept: string; period: string; amount_in_cents: number; paid_at: string | null;
+    method?: PaymentMethod;
   } | null;
 }
+
+type PaymentMethod = "wompi" | "cash" | "transfer";
+
+const METHOD_LABEL: Record<PaymentMethod, string> = { wompi: "Wompi", cash: "Efectivo", transfer: "Transferencia" };
 
 /** Cobro propio (GET /payments/me/) para el historial */
 interface OwnPaymentDto {
@@ -135,6 +140,8 @@ interface OwnPaymentDto {
   status: "pending" | "approved" | "declined" | "voided" | "error";
   status_display: string;
   paid_at: string | null;
+  method?: PaymentMethod;
+  recorded_by?: { id: string; full_name: string } | null;
   created_at: string;
 }
 
@@ -252,6 +259,8 @@ export default function Family() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<OwnPaymentDto[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  /** Resultado de la verificación en Wompi al volver del checkout */
+  const [wompiReturn, setWompiReturn] = useState<"verifying" | "pending" | "failed" | null>(null);
 
   const loadPaymentStatus = useCallback(() => {
     setPaymentStatusError(false);
@@ -267,16 +276,43 @@ export default function Family() {
 
   useEffect(() => {
     loadPaymentStatus();
-    // Wompi vuelve a /family?id=<transacción>: refrescamos y limpiamos la URL.
+    // Wompi vuelve a /family?id=<transacción>: el backend consulta la
+    // transacción en Wompi (no se confía en la URL) y, si está aprobada,
+    // marca el cobro como pagado. Luego refrescamos el estado.
     const params = new URLSearchParams(window.location.search);
-    if (params.has("id")) {
-      toast({ title: "Pago en proceso", description: "Wompi confirmará el pago en unos momentos." });
+    const transactionId = params.get("id");
+    if (transactionId) {
       window.history.replaceState(null, "", window.location.pathname);
+      setWompiReturn("verifying");
+      api.post<{ status: OwnPaymentDto["status"] }>("/payments/me/verify/", { transaction_id: transactionId })
+        .then(({ data }) => {
+          if (data.status === "approved") {
+            setWompiReturn(null);
+            toast({ title: "¡Pago aprobado!", description: "Tu pago con Wompi quedó registrado." });
+          } else if (data.status === "pending") {
+            setWompiReturn("pending");
+            toast({ title: "Pago en proceso", description: "Wompi aún no confirma la transacción." });
+          } else {
+            setWompiReturn("failed");
+            toast({ title: "El pago no fue aprobado", description: "Puedes intentarlo de nuevo.", variant: "destructive" });
+          }
+        })
+        .catch((error) => {
+          setWompiReturn("pending");
+          const message = isAxiosError(error) && error.response?.data?.error?.message;
+          toast({ title: "No pudimos verificar el pago", description: message || "Lo confirmaremos en unos momentos.", variant: "destructive" });
+        })
+        .finally(() => loadPaymentStatus());
     }
-    // El checkout se abre en otra pestaña: al volver a esta, refrescamos el estado.
+    // El checkout se abre en otra pestaña: al volver a esta (o al enfocar la
+    // ventana) refrescamos el estado, p. ej. tras un pago registrado en la sede.
     const onVisible = () => { if (document.visibilityState === "visible") loadPaymentStatus(); };
     document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
   }, [loadPaymentStatus]);
 
   const payWithWompi = async () => {
@@ -374,6 +410,10 @@ export default function Family() {
     markNotificationRead(n);
     // Un partido cancelado ya no está en el calendario: solo se marca como leída.
     if (n.kind === "match_cancelled") return;
+    if (n.kind === "payment_received") {
+      loadPaymentStatus();
+      return;
+    }
     const event = n.training_session_id ? events.find((e) => e.id === n.training_session_id) : undefined;
     if (event) {
       setNotificationsOpen(false);
@@ -383,8 +423,10 @@ export default function Family() {
 
   const renderNotification = (n: NotificationDto) => {
     const cancelled = n.kind === "match_cancelled";
-    const selected = cancelled ? undefined : n.data?.selected;
-    const Icon = cancelled ? CalendarX : n.kind === "match_call_up" ? (selected ? UserCheck : UserX) : Bell;
+    const selected = n.kind === "match_call_up" ? n.data?.selected : undefined;
+    const Icon = cancelled ? CalendarX
+      : n.kind === "payment_received" ? Banknote
+      : n.kind === "match_call_up" ? (selected ? UserCheck : UserX) : Bell;
     return (
       <button
         key={n.id}
@@ -942,10 +984,26 @@ export default function Family() {
                       <p className="text-[11px] text-muted-foreground mt-1.5">
                         Último pago:{" "}
                         {paymentStatus.last_payment
-                          ? `${paymentStatus.last_payment.paid_at ? paymentDate(paymentStatus.last_payment.paid_at) : "—"} • ${moneyFromCents(paymentStatus.last_payment.amount_in_cents)}`
+                          ? `${paymentStatus.last_payment.paid_at ? paymentDate(paymentStatus.last_payment.paid_at) : "—"} • ${moneyFromCents(paymentStatus.last_payment.amount_in_cents)}${paymentStatus.last_payment.method ? ` • ${METHOD_LABEL[paymentStatus.last_payment.method]}` : ""}`
                           : "sin pagos registrados"}
                       </p>
                     </div>
+                    {wompiReturn && paymentStatus.state !== "al_dia" && (
+                      <p
+                        role="status"
+                        className={cn(
+                          "mt-2 text-xs flex items-center gap-1.5",
+                          wompiReturn === "failed" ? "text-destructive" : "text-muted-foreground",
+                        )}
+                      >
+                        {wompiReturn === "verifying" ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          : wompiReturn === "failed" ? <AlertTriangle className="w-3.5 h-3.5" />
+                          : <Clock className="w-3.5 h-3.5" />}
+                        {wompiReturn === "verifying" ? "Verificando tu pago con Wompi..."
+                          : wompiReturn === "failed" ? "Wompi no aprobó el pago. Puedes intentarlo de nuevo."
+                          : "Pago en proceso: Wompi aún no lo confirma."}
+                      </p>
+                    )}
                     {paymentStatus.state !== "al_dia" && paymentStatus.amount_due_in_cents > 0 && (
                       <Button
                         className="w-full mt-3 gap-2"
@@ -1064,6 +1122,8 @@ export default function Family() {
                     <p className="font-medium truncate">{p.concept}</p>
                     <p className="text-xs text-muted-foreground">
                       {paymentDate(p.paid_at || p.created_at)}
+                      {p.method && ` • ${METHOD_LABEL[p.method]}`}
+                      {p.recorded_by && ` • Registrado por ${p.recorded_by.full_name}`}
                     </p>
                   </div>
                   <div className="text-right flex-shrink-0">

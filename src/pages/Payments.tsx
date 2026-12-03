@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -13,11 +14,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   AlertTriangle, CheckCircle2, CreditCard, DollarSign, ExternalLink,
-  FileDown, GraduationCap, History, Loader2, Mail, MessageSquare, Plus,
+  Banknote, Ban, FileDown, GraduationCap, History, Loader2, Mail, MessageSquare, Plus,
   Search, Send, Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/lib/api";
+import { useAuth } from "@/contexts/AuthContext";
 
 // ---------------------------------------------------------------------------
 // Tipos que coinciden con el backend
@@ -25,6 +27,7 @@ import api from "@/lib/api";
 
 export type PaymentType = "monthly" | "enrollment" | "custom";
 export type PaymentStatus = "pending" | "approved" | "declined" | "voided" | "error";
+export type PaymentMethod = "wompi" | "cash" | "transfer";
 type MembershipState = "al_dia" | "mora";
 
 /** Categoría embebida en el jugador */
@@ -82,7 +85,21 @@ export interface Payment {
   status_display: string;
   paid_at: string | null;
   notes: string;
+  months: string[];
+  method: PaymentMethod;
+  method_display: string;
+  transfer_reference: string;
+  admin_note: string;
+  recorded_by: { id: string; full_name: string } | null;
+  voided_at: string | null;
   created_at: string;
+}
+
+/** Destino del diálogo "Registrar pago" (efectivo / transferencia) */
+interface ManualTarget {
+  player: ApiPlayer;
+  /** Cobro pendiente existente (matrícula / personalizado) que se marca como pagado */
+  payment?: Payment;
 }
 
 interface CheckoutData {
@@ -140,6 +157,29 @@ const typeLabels: Record<PaymentType, string> = {
   enrollment: "Matrícula",
   custom: "Personalizado",
 };
+
+const methodLabels: Record<PaymentMethod, string> = {
+  wompi: "Wompi",
+  cash: "Efectivo",
+  transfer: "Transferencia",
+};
+
+const methodBadge = (method: PaymentMethod | undefined) => (
+  <Badge
+    variant="outline"
+    className={`text-[10px] ${method === "cash" ? "border-[hsl(var(--kpi-green))]/40 text-[hsl(var(--kpi-green))]" : method === "transfer" ? "border-[hsl(var(--kpi-blue))]/40 text-[hsl(var(--kpi-blue))]" : "text-muted-foreground"}`}
+  >
+    {methodLabels[method ?? "wompi"]}
+  </Badge>
+);
+
+const todayISO = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
+const apiErrorMessage = (error: unknown) =>
+  (isAxiosError(error) && (error.response?.data?.error?.message as string | undefined)) || "";
 
 const statusColors: Record<PaymentStatus, string> = {
   approved: "bg-primary/15 text-primary border-0",
@@ -206,6 +246,8 @@ const enrollmentBadge = (active: boolean) =>
 // ---------------------------------------------------------------------------
 
 export default function Payments() {
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
   // ---- datos del backend ----
   const [players, setPlayers] = useState<ApiPlayer[]>([]);
   const [payments, setPayments] = useState<Payment[]>([]);
@@ -238,6 +280,15 @@ export default function Payments() {
   const [notifyMessage, setNotifyMessage] = useState("");
   const [notifyLoading, setNotifyLoading] = useState(false);
 
+  const [manualTarget, setManualTarget] = useState<ManualTarget | null>(null);
+  const [manualPickerOpen, setManualPickerOpen] = useState(false);
+  const [manualMonths, setManualMonths] = useState<string[]>([]);
+  const [manualForm, setManualForm] = useState({
+    method: "cash" as "cash" | "transfer", reference: "", date: todayISO(), note: "",
+  });
+  const [manualLoading, setManualLoading] = useState(false);
+  const [voidingId, setVoidingId] = useState<string | null>(null);
+
   // ---- carga inicial ----
   useEffect(() => {
     api.get<{ results?: ApiPlayer[]; data?: ApiPlayer[] } | ApiPlayer[]>(
@@ -254,7 +305,7 @@ export default function Payments() {
       .finally(() => setLoadingPlayers(false));
   }, []);
 
-  useEffect(() => {
+  const loadPayments = useCallback(() =>
     api.get<{ results?: Payment[] } | Payment[]>("/payments/?page_size=500")
       .then((res) => {
         const raw = res.data;
@@ -264,8 +315,26 @@ export default function Payments() {
         setPayments(list);
       })
       .catch(() => toast.error("No se pudieron cargar los pagos"))
-      .finally(() => setLoadingPayments(false));
-  }, []);
+      .finally(() => setLoadingPayments(false)), []);
+
+  useEffect(() => {
+    loadPayments();
+    // Wompi vuelve a /payments?id=<transacción>: el backend consulta la
+    // transacción en Wompi (nunca se confía en el estado de la URL).
+    const params = new URLSearchParams(window.location.search);
+    const transactionId = params.get("id");
+    if (transactionId) {
+      window.history.replaceState(null, "", window.location.pathname);
+      api.post<{ status: PaymentStatus }>("/payments/verify/", { transaction_id: transactionId })
+        .then(({ data }) => {
+          if (data.status === "approved") toast.success("Pago aprobado en Wompi");
+          else if (data.status === "pending") toast.info("Pago en proceso", { description: "Wompi aún no confirma la transacción." });
+          else toast.error("El pago no fue aprobado en Wompi");
+          loadPayments();
+        })
+        .catch((error) => toast.error("No se pudo verificar el pago", { description: apiErrorMessage(error) || undefined }));
+    }
+  }, [loadPayments]);
 
   // ---- resúmenes por jugador ----
   const summaries = useMemo(() => {
@@ -274,7 +343,7 @@ export default function Payments() {
       // Un cobro de varios meses guarda el primer mes en `period` y la lista en `notes`.
       const paidPeriods = new Set(
         own.filter((p) => p.type === "monthly" && p.status === "approved")
-          .flatMap((p) => [p.period, ...(p.notes.match(/\b\d{4}-\d{2}\b/g) ?? [])]),
+          .flatMap((p) => [p.period, ...(p.months ?? []), ...(p.notes.match(/\b\d{4}-\d{2}\b/g) ?? [])]),
       );
       const schedule = buildSchedule(player.created_at.slice(0, 10), paidPeriods, now);
       const overdue = schedule.filter((s) => s.overdue);
@@ -421,6 +490,63 @@ export default function Payments() {
     toast.info("Se abrió Wompi en una nueva pestaña. Los pagos se confirman automáticamente.");
   };
 
+  // ---- pago en efectivo / transferencia ----
+  const openManual = (player: ApiPlayer, payment?: Payment) => {
+    const s = summaryOf(player.id);
+    const overdue = s?.overdue.map((m) => m.period) ?? [];
+    const firstUnpaid = s?.schedule.find((m) => !m.paid)?.period;
+    setManualMonths(payment ? [] : overdue.length ? overdue : firstUnpaid ? [firstUnpaid] : []);
+    setManualForm({ method: "cash", reference: "", date: todayISO(), note: "" });
+    setManualTarget({ player, payment });
+  };
+
+  const submitManual = async () => {
+    if (!manualTarget) return;
+    const { player, payment } = manualTarget;
+    if (!payment && !manualMonths.length) {
+      toast.error("Selecciona al menos un mes");
+      return;
+    }
+    if (manualForm.method === "transfer" && !manualForm.reference.trim()) {
+      toast.error("La referencia de la transferencia es obligatoria");
+      return;
+    }
+    setManualLoading(true);
+    try {
+      const months = [...manualMonths].sort();
+      const { data } = await api.post<Payment>("/payments/manual/", {
+        ...(payment ? { payment_id: payment.id } : { player_id: player.id, months }),
+        method: manualForm.method,
+        transfer_reference: manualForm.method === "transfer" ? manualForm.reference.trim() : "",
+        payment_date: manualForm.date || null,
+        note: manualForm.note.trim(),
+      });
+      toast.success("Pago registrado", {
+        description: `${player.full_name} · ${money(data.amount_in_cents / 100)} · ${methodLabels[data.method]}`,
+      });
+      setManualTarget(null);
+      await loadPayments();
+    } catch (error) {
+      toast.error("No se pudo registrar el pago", { description: apiErrorMessage(error) || undefined });
+    } finally {
+      setManualLoading(false);
+    }
+  };
+
+  const voidManualPayment = async (payment: Payment) => {
+    if (!window.confirm(`¿Anular el pago ${payment.reference}? Los meses volverán a quedar pendientes.`)) return;
+    setVoidingId(payment.id);
+    try {
+      await api.post(`/payments/${payment.id}/void/`, {});
+      toast.success("Pago anulado");
+      await loadPayments();
+    } catch (error) {
+      toast.error("No se pudo anular el pago", { description: apiErrorMessage(error) || undefined });
+    } finally {
+      setVoidingId(null);
+    }
+  };
+
   // ---- exportar CSV ----
   const exportPlayers = () =>
     downloadCSV(
@@ -448,7 +574,9 @@ export default function Payments() {
           p.reference, p.player.full_name, typeLabels[p.type],
           p.concept, p.period, p.amount,
           p.status_display, p.paid_at?.slice(0, 10) ?? "",
-          p.wompi_payment_method_type,
+          p.method === "wompi" || !p.method
+            ? `Wompi${p.wompi_payment_method_type ? ` (${p.wompi_payment_method_type})` : ""}`
+            : `${methodLabels[p.method]}${p.recorded_by ? ` · ${p.recorded_by.full_name}` : ""}`,
         ]),
       ],
       "historial-pagos.csv",
@@ -561,11 +689,16 @@ export default function Payments() {
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
             <h1 className="text-2xl sm:text-3xl font-display font-bold">Pagos</h1>
-            <p className="text-muted-foreground mt-1">Membresías, matrículas y cobros personalizados · pagos vía Wompi</p>
+            <p className="text-muted-foreground mt-1">Membresías, matrículas y cobros personalizados · Wompi, efectivo o transferencia</p>
           </div>
-          <Button className="gap-2" onClick={() => setCustomOpen(true)}>
-            <Plus className="w-4 h-4" /> Cobro personalizado
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" className="gap-2" onClick={() => setManualPickerOpen(true)}>
+              <Banknote className="w-4 h-4" /> Registrar pago
+            </Button>
+            <Button className="gap-2" onClick={() => setCustomOpen(true)}>
+              <Plus className="w-4 h-4" /> Cobro personalizado
+            </Button>
+          </div>
         </div>
 
         {/* Loading global */}
@@ -698,6 +831,13 @@ export default function Payments() {
                                   >
                                     <Send className="w-4 h-4" />
                                   </Button>
+                                  <Button
+                                    variant="outline" size="sm" className="ml-1 gap-1"
+                                    onClick={() => openManual(player)}
+                                    disabled={!player.category?.fee}
+                                  >
+                                    <Banknote className="w-3.5 h-3.5" />Registrar pago
+                                  </Button>
                                   <Button size="sm" className="ml-1" onClick={() => openPayment(player)}>
                                     Cobrar
                                   </Button>
@@ -767,6 +907,14 @@ export default function Payments() {
                               </TableCell>
                               <TableCell>{s ? enrollmentBadge(s.active) : null}</TableCell>
                               <TableCell className="text-right whitespace-nowrap">
+                                {!s?.active && lastEnroll?.status === "pending" && !lastEnroll.wompi_id && (
+                                  <Button
+                                    variant="outline" size="sm" className="mr-1 gap-1"
+                                    onClick={() => openManual(player, lastEnroll)}
+                                  >
+                                    <Banknote className="w-3.5 h-3.5" />Registrar pago
+                                  </Button>
+                                )}
                                 {!s?.active && (
                                   <Button
                                     size="sm"
@@ -825,6 +973,14 @@ export default function Payments() {
                               </TableCell>
                               <TableCell className="font-mono text-xs text-muted-foreground">{p.reference}</TableCell>
                               <TableCell className="text-right">
+                                {p.status === "pending" && !p.wompi_id && players.some((pl) => pl.id === p.player.id) && (
+                                  <Button
+                                    size="sm" variant="outline" className="gap-1 mr-1"
+                                    onClick={() => openManual(players.find((pl) => pl.id === p.player.id)!, p)}
+                                  >
+                                    <Banknote className="w-3.5 h-3.5" />Registrar pago
+                                  </Button>
+                                )}
                                 {p.status === "pending" && (
                                   <Button
                                     size="sm" variant="outline" className="gap-1"
@@ -863,6 +1019,7 @@ export default function Payments() {
                           <TableHead>Periodo</TableHead>
                           <TableHead>Monto</TableHead>
                           <TableHead>Estado</TableHead>
+                          <TableHead>Medio</TableHead>
                           <TableHead>Fecha pago</TableHead>
                         </TableRow>
                       </TableHeader>
@@ -880,6 +1037,12 @@ export default function Payments() {
                               <TableCell className="font-semibold">{money(p.amount)}</TableCell>
                               <TableCell>
                                 <Badge className={statusColors[p.status]}>{p.status_display}</Badge>
+                              </TableCell>
+                              <TableCell className="whitespace-nowrap">
+                                {methodBadge(p.method)}
+                                {p.recorded_by && (
+                                  <p className="text-[10px] text-muted-foreground mt-0.5">Registrado por {p.recorded_by.full_name}</p>
+                                )}
                               </TableCell>
                               <TableCell className="text-sm text-muted-foreground whitespace-nowrap">
                                 {p.paid_at ? formatDate(p.paid_at) : "—"}
@@ -1023,10 +1186,34 @@ export default function Payments() {
                           {p.type === "monthly" && p.period ? `Mensualidad ${periodLabel(p.period)}` : p.concept}
                         </p>
                         <p className="text-xs text-muted-foreground font-mono">{p.reference}</p>
+                        {p.months?.length > 1 && (
+                          <p className="text-xs text-muted-foreground">{p.months.map(periodLabel).join(", ")}</p>
+                        )}
+                        {p.recorded_by && (
+                          <p className="text-xs text-muted-foreground">
+                            Registrado por {p.recorded_by.full_name}
+                            {p.paid_at ? ` · ${formatDate(p.paid_at)}` : ""}
+                            {p.transfer_reference ? ` · Ref. ${p.transfer_reference}` : ""}
+                          </p>
+                        )}
+                        {p.admin_note && <p className="text-xs text-muted-foreground italic">{p.admin_note}</p>}
                       </div>
-                      <div className="text-right flex-shrink-0">
-                        <p className="text-sm font-semibold">{money(p.amount)}</p>
-                        <Badge className={`text-[10px] ${statusColors[p.status]}`}>{p.status_display}</Badge>
+                      <div className="text-right flex-shrink-0 space-y-1">
+                        <p className="text-sm font-semibold">{money(p.amount_in_cents / 100)}</p>
+                        <div className="flex gap-1 justify-end">
+                          {methodBadge(p.method)}
+                          <Badge className={`text-[10px] ${statusColors[p.status]}`}>{p.status_display}</Badge>
+                        </div>
+                        {isAdmin && p.method !== "wompi" && p.status === "approved" && (
+                          <Button
+                            variant="ghost" size="sm" className="h-7 gap-1 text-destructive"
+                            disabled={voidingId === p.id}
+                            onClick={() => voidManualPayment(p)}
+                          >
+                            {voidingId === p.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Ban className="w-3 h-3" />}
+                            Anular
+                          </Button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -1114,6 +1301,172 @@ export default function Payments() {
               Crear cobro
             </Button>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── DIÁLOGO: elegir deportista para registrar pago ── */}
+      <Dialog open={manualPickerOpen} onOpenChange={setManualPickerOpen}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Registrar pago</DialogTitle>
+            <DialogDescription>Pago recibido en efectivo o por transferencia</DialogDescription>
+          </DialogHeader>
+          <div>
+            <Label>Deportista</Label>
+            <Select
+              value=""
+              onValueChange={(id) => {
+                const player = players.find((p) => p.id === id);
+                setManualPickerOpen(false);
+                if (player) openManual(player);
+              }}
+            >
+              <SelectTrigger><SelectValue placeholder="Selecciona" /></SelectTrigger>
+              <SelectContent>
+                {players.filter((p) => p.category?.fee).map((p) => (
+                  <SelectItem key={p.id} value={p.id}>
+                    {p.full_name}{summaryOf(p.id)?.overdue.length ? ` · ${summaryOf(p.id)!.overdue.length} en mora` : ""}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── DIÁLOGO: registrar pago en efectivo / transferencia ── */}
+      <Dialog open={!!manualTarget} onOpenChange={(open) => !open && setManualTarget(null)}>
+        <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto">
+          {manualTarget && (() => {
+            const { player, payment } = manualTarget;
+            const fee = player.category?.fee ?? 0;
+            const unpaid = summaryOf(player.id)?.schedule.filter((m) => !m.paid) ?? [];
+            const total = payment ? payment.amount_in_cents / 100 : manualMonths.length * fee;
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle>Registrar pago</DialogTitle>
+                  <DialogDescription>
+                    {player.full_name} · {payment ? payment.concept : player.category?.name ?? "Sin categoría"}
+                  </DialogDescription>
+                </DialogHeader>
+                <div className="space-y-4">
+                  {!payment && (
+                    <div>
+                      <div className="flex items-center justify-between mb-2">
+                        <Label>Meses que paga</Label>
+                        <button
+                          type="button"
+                          className="text-xs text-primary"
+                          onClick={() => setManualMonths(
+                            manualMonths.length === unpaid.length ? [] : unpaid.map((m) => m.period),
+                          )}
+                        >
+                          {manualMonths.length === unpaid.length ? "Ninguno" : "Todos"}
+                        </button>
+                      </div>
+                      {unpaid.length === 0 ? (
+                        <p className="text-sm text-muted-foreground">No hay mensualidades pendientes.</p>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-2">
+                          {unpaid.map((m) => (
+                            <label
+                              key={m.period}
+                              className={`flex items-center gap-2 p-2.5 rounded-lg border cursor-pointer text-sm ${manualMonths.includes(m.period) ? "border-primary bg-primary/10" : ""}`}
+                            >
+                              <Checkbox
+                                checked={manualMonths.includes(m.period)}
+                                onCheckedChange={() =>
+                                  setManualMonths((prev) =>
+                                    prev.includes(m.period) ? prev.filter((x) => x !== m.period) : [...prev, m.period],
+                                  )}
+                                aria-label={`Mes ${periodLabel(m.period)}`}
+                              />
+                              <span className="flex-1">
+                                <span className="capitalize">{periodLabel(m.period)}</span>
+                                <span className="block text-[11px] text-muted-foreground">{money(fee)}</span>
+                              </span>
+                              {m.overdue && <span className="text-[10px] text-destructive font-semibold">MORA</span>}
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div>
+                    <Label>Medio de pago</Label>
+                    <div className="grid grid-cols-2 gap-2 mt-1">
+                      {(["cash", "transfer"] as const).map((method) => (
+                        <Button
+                          key={method}
+                          type="button"
+                          variant={manualForm.method === method ? "default" : "outline"}
+                          onClick={() => setManualForm({ ...manualForm, method })}
+                        >
+                          {methodLabels[method]}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {manualForm.method === "transfer" && (
+                    <div>
+                      <Label htmlFor="manual-reference">Referencia de la transferencia</Label>
+                      <Input
+                        id="manual-reference"
+                        placeholder="Ej. comprobante Bancolombia / Nequi"
+                        maxLength={100}
+                        value={manualForm.reference}
+                        onChange={(e) => setManualForm({ ...manualForm, reference: e.target.value })}
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <Label htmlFor="manual-date">Fecha del pago</Label>
+                    <Input
+                      id="manual-date"
+                      type="date"
+                      max={todayISO()}
+                      value={manualForm.date}
+                      onChange={(e) => setManualForm({ ...manualForm, date: e.target.value })}
+                    />
+                  </div>
+
+                  <div>
+                    <Label htmlFor="manual-note">Nota (opcional)</Label>
+                    <Input
+                      id="manual-note"
+                      placeholder="Ej. pagó el acudiente en la sede"
+                      maxLength={500}
+                      value={manualForm.note}
+                      onChange={(e) => setManualForm({ ...manualForm, note: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="p-4 rounded-lg border text-center">
+                    <p className="text-xs uppercase text-muted-foreground">
+                      Total{payment ? "" : ` · ${manualMonths.length} mes(es)`}
+                    </p>
+                    <p className="text-3xl font-display font-bold mt-1">{money(total)}</p>
+                  </div>
+
+                  <Button
+                    className="w-full gap-2"
+                    onClick={submitManual}
+                    disabled={manualLoading || (!payment && !manualMonths.length)}
+                  >
+                    {manualLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                    Marcar como pagado
+                  </Button>
+                  <p className="text-xs text-muted-foreground text-center">
+                    El acudiente verá el pago reflejado de inmediato y recibirá un aviso en la app.
+                  </p>
+                </div>
+              </>
+            );
+          })()}
         </DialogContent>
       </Dialog>
 
