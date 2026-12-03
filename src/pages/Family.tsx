@@ -22,6 +22,7 @@ import api from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
 import { BirthdayCelebration, BirthdayChip } from "@/components/BirthdayCelebration";
+import { MyPsychologicalEvaluation } from "@/components/PsychologicalTests";
 import { getBirthdayInfo, isBirthdayDevForced, markCelebrationSeen, wasCelebrationSeen } from "@/lib/birthday";
 
 interface PlayerProfile {
@@ -778,6 +779,11 @@ export default function Family() {
                       <Area type="monotone" dataKey="rating" stroke="hsl(var(--primary))" strokeWidth={2.5} fill="url(#grad)" />
                     </AreaChart>
                   </ResponsiveContainer>
+                </Card>
+
+                {/* Resultados psicológicos propios: confidenciales (solo el deportista y su psicólogo). */}
+                <Card className="p-6">
+                  <MyPsychologicalEvaluation />
                 </Card>
 
                 <Card className="p-6">

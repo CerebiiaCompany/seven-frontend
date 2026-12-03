@@ -13,6 +13,9 @@ import type { AuthUser } from "@/contexts/AuthContext";
  *                el backend la protege con `IsPlayerRole` en todos sus
  *                endpoints — un admin no tiene perfil de deportista propio,
  *                así que solo vería errores de carga si entrara.
+ *                Tampoco ve resultados psicológicos (confidenciales: solo
+ *                psicólogo y el propio deportista, ver
+ *                `canViewPsychologicalResults` en `lib/exercises.ts`).
  * - coach      → todo lo deportivo (deportistas, entrenadores, calendario,
  *                asistencia, rendimiento, squad builder); nada de
  *                Configuración, Pagos, Formularios, Contenido ni Portal

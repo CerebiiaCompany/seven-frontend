@@ -16,7 +16,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { UserAvatar } from "@/components/UserAvatar";
 import { toast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
-import { PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor } from "@/lib/exercises";
+import { canViewPsychologicalResults } from "@/lib/exercises";
 import { PsychologicalSummary } from "@/components/PsychologicalTests";
 import api from "@/lib/api";
 
@@ -77,8 +77,8 @@ const PlayerProfile = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
-  // Solo psicólogo y admin ven resultados psicológicos; nunca los entrenadores.
-  const canSeePsychology = allowedMethodologiesFor(user?.role).includes(PSYCHOLOGICAL_CATEGORY);
+  // Resultados psicológicos confidenciales: solo el psicólogo (ni admin ni entrenadores).
+  const canSeePsychology = canViewPsychologicalResults(user?.role);
   const canonicalizedSlug = useRef<string | null>(null);
   // Se muestra de inmediato lo que haya en caché (si se llegó desde el
   // listado) y se reemplaza en cuanto responde el backend, para que un

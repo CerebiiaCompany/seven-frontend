@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { isAxiosError } from "axios";
-import { Brain, CheckCircle2, Eye, History, Save, Target, Trash2, TrendingUp, Zap } from "lucide-react";
+import { Brain, CheckCircle2, Eye, History, Lock, Save, Target, Trash2, TrendingUp, Zap } from "lucide-react";
 import {
   CartesianGrid, Line, LineChart, PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -18,8 +18,10 @@ import api from "@/lib/api";
 import { toast } from "@/hooks/use-toast";
 
 /**
- * Batería psicológica fija (`/api/v1/psychological-tests/`), solo para
- * psicólogo y admin — el backend responde 403 a cualquier otro rol:
+ * Batería psicológica fija (`/api/v1/psychological-tests/`). Los resultados
+ * son confidenciales: solo el psicólogo (de todos los deportistas) y el
+ * propio deportista (los suyos, `GET me/` → `MyPsychologicalEvaluation`);
+ * el backend responde 403 a admin, auxiliar y entrenador:
  * - Fortaleza mental (TEP): 9 variables de 1 a 10 → promedio × 10 = %.
  * - Habilidades cognitivas: Percepción visual, Reacción visual, Atención y
  *   concentración, cada una un % directo de 0 a 100.
@@ -183,7 +185,9 @@ const EvolutionTooltip = ({ active, payload }: { active?: boolean; payload?: { p
  * cada prueba y, debajo, la evolución en el tiempo de la prueba elegida.
  * Todo se calcula en el front a partir de `latest` e `history` de la API.
  */
-const PsychCharts = ({ tests }: { tests: PsychTest[] }) => {
+const PsychCharts = ({ tests, plain = false }: { tests: PsychTest[]; plain?: boolean }) => {
+  // `plain`: sin tarjeta "glass" propia, para montarse dentro de otra tarjeta.
+  const box = plain ? "rounded-lg border p-4" : "glass-card p-5";
   const evaluated = tests.filter((t) => t.latest);
   const withHistory = tests.filter((t) => t.history.length > 0);
   const [selected, setSelected] = useState("");
@@ -207,7 +211,7 @@ const PsychCharts = ({ tests }: { tests: PsychTest[] }) => {
 
   if (evaluated.length === 0) {
     return (
-      <div className="glass-card p-5">
+      <div className={box}>
         <p className="text-xs text-muted-foreground mb-2">Resultado general</p>
         <p className="text-sm text-muted-foreground py-8 text-center">Aún no hay evaluaciones</p>
       </div>
@@ -220,7 +224,7 @@ const PsychCharts = ({ tests }: { tests: PsychTest[] }) => {
 
   return (
     <div className="space-y-5">
-      <div className="glass-card p-5">
+      <div className={box}>
         <p className="text-xs text-muted-foreground mb-2">Resultado general</p>
         <span className="text-3xl font-bold text-foreground">{formatPercent(average)}</span>
         <p className="text-[11px] text-muted-foreground mb-4">
@@ -238,7 +242,7 @@ const PsychCharts = ({ tests }: { tests: PsychTest[] }) => {
       </div>
 
       {current && (
-        <div className="glass-card p-5">
+        <div className={box}>
           <div className="flex items-center gap-2 mb-3">
             <TrendingUp className="w-4 h-4 text-primary flex-shrink-0" />
             <p className="text-sm font-semibold text-foreground">Evolución</p>
@@ -586,9 +590,9 @@ export const PsychologicalTestPanel = ({
 
 /**
  * Resumen de solo lectura para el perfil del deportista: último % de cada
- * prueba e historial. Quien lo monta debe hacerlo solo para psicólogo/admin
- * (`allowedMethodologiesFor(role)` incluye la psicológica); el backend
- * igual responde 403 a los entrenadores.
+ * prueba e historial. Quien lo monta debe hacerlo solo para el psicólogo
+ * (`canViewPsychologicalResults(role)`); el backend responde 403 a
+ * cualquier otro rol del cuerpo técnico o administrativo.
  */
 export const PsychologicalSummary = ({ playerId }: { playerId: string }) => {
   const [evaluation, setEvaluation] = useState<PsychEvaluation | null>(null);
@@ -628,6 +632,91 @@ export const PsychologicalSummary = ({ playerId }: { playerId: string }) => {
             </div>
           ))}
         </div>
+      )}
+    </div>
+  );
+};
+
+/** Aviso de confidencialidad para quien gestiona la metodología pero no ve resultados (admin). */
+export const PsychologicalConfidentialNotice = () => (
+  <div className="glass-card p-6 sm:p-8 text-center">
+    <div className="w-12 h-12 rounded-xl bg-muted flex items-center justify-center mx-auto mb-4">
+      <Lock className="w-6 h-6 text-muted-foreground" />
+    </div>
+    <h2 className="font-display font-semibold text-foreground">Resultados confidenciales</h2>
+    <p className="text-sm text-muted-foreground mt-2 max-w-md mx-auto">
+      Por confidencialidad, los resultados de las pruebas psicológicas solo los ven el psicólogo y el propio
+      deportista. Puedes seguir gestionando la metodología y sus responsables desde Entrenadores.
+    </p>
+  </div>
+);
+
+/**
+ * "Mi evaluación psicológica" en el Portal Futbolista: los resultados del
+ * propio deportista (`GET /psychological-tests/me/`), con el último % de
+ * cada prueba, las variables de la TEP más reciente y los gráficos.
+ */
+export const MyPsychologicalEvaluation = () => {
+  const [evaluation, setEvaluation] = useState<PsychEvaluation | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .get<PsychEvaluation>("/psychological-tests/me/")
+      .then(({ data }) => { if (!cancelled) setEvaluation(data); })
+      .catch(() => { if (!cancelled) setFailed(true); });
+    return () => { cancelled = true; };
+  }, []);
+
+  const evaluated = evaluation?.tests.filter((t) => t.latest) ?? [];
+  const tep = evaluated.find((t) => t.kind === "tep" && (t.latest?.values.length ?? 0) > 0) ?? null;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-start justify-between gap-3">
+        <h3 className="font-semibold flex items-center gap-2">
+          <Brain className="w-4 h-4 text-primary" /> Mi evaluación psicológica
+        </h3>
+        <span className="text-[11px] text-muted-foreground flex items-center gap-1 text-right">
+          <Lock className="w-3 h-3 flex-shrink-0" />Solo tú y tu psicólogo
+        </span>
+      </div>
+      {failed ? (
+        <p className="text-sm text-muted-foreground">No se pudo cargar tu evaluación psicológica.</p>
+      ) : !evaluation ? (
+        <p className="text-sm text-muted-foreground">Cargando...</p>
+      ) : evaluated.length === 0 ? (
+        <p className="text-sm text-muted-foreground text-center py-4">Aún no tienes evaluaciones</p>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {evaluation.tests.map((test) => (
+              <div key={test.exercise_id} className="rounded-lg border p-4 space-y-3">
+                <div>
+                  <p className="text-[11px] text-muted-foreground">{test.group}</p>
+                  <p className="text-sm font-medium text-foreground">{test.name}</p>
+                </div>
+                <ResultHeadline test={test} />
+              </div>
+            ))}
+          </div>
+          {tep?.latest && (
+            <div className="rounded-lg border p-4">
+              <p className="text-sm font-medium text-foreground">{tep.name}: variables de la última evaluación</p>
+              <p className="text-[11px] text-muted-foreground mb-3">Cada variable va de 1 a 10</p>
+              <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2">
+                {tep.variables.map((name, i) => (
+                  <li key={name} className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-muted-foreground min-w-0">{name}</span>
+                    <span className="font-semibold text-foreground flex-shrink-0">{tep.latest?.values[i] ?? "—"}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <PsychCharts tests={evaluation.tests} plain />
+        </>
       )}
     </div>
   );

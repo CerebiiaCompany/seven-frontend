@@ -15,8 +15,8 @@ import api from "@/lib/api";
 import { toast } from "@/hooks/use-toast";
 import { UserAvatar } from "@/components/UserAvatar";
 import { useAuth } from "@/contexts/AuthContext";
-import { PsychologicalTestPanel } from "@/components/PsychologicalTests";
-import { ApiExercise, PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor, categoryColor, categoryLabel, intensityLabel, intensityColor } from "@/lib/exercises";
+import { PsychologicalConfidentialNotice, PsychologicalTestPanel } from "@/components/PsychologicalTests";
+import { ApiExercise, PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor, canViewPsychologicalResults, categoryColor, categoryLabel, intensityLabel, intensityColor } from "@/lib/exercises";
 
 interface NamedRef {
   id: string;
@@ -426,6 +426,23 @@ const MethodologyExercises = () => {
   const { user } = useAuth();
   if (!allowedMethodologiesFor(user?.role).includes(category ?? "")) {
     return <Navigate to="/coaches" replace />;
+  }
+
+  // El admin gestiona la metodología psicológica, pero sus resultados son
+  // confidenciales (solo psicólogo y deportista): ve un aviso, no el panel.
+  if (category === PSYCHOLOGICAL_CATEGORY && !canViewPsychologicalResults(user?.role)) {
+    return (
+      <DashboardLayout>
+        <div className="min-h-[75vh] flex items-center justify-center p-4 sm:p-6 lg:p-8">
+          <div className="w-full max-w-xl">
+            <Button variant="ghost" size="sm" className="gap-1.5 text-xs mb-6 -ml-2" onClick={() => navigate("/coaches")}>
+              <ArrowLeft className="w-3.5 h-3.5" />Volver a Entrenadores
+            </Button>
+            <PsychologicalConfidentialNotice />
+          </div>
+        </div>
+      </DashboardLayout>
+    );
   }
 
   if (!confirmed) {
