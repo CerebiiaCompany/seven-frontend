@@ -20,6 +20,14 @@ interface NamedRef {
   name: string;
 }
 
+/** Paz y salvo calculado en el backend (`PlayerPaymentStatusService.paz_y_salvo`); solo para confirmados. */
+interface PaymentStanding {
+  paz_y_salvo: boolean;
+  payment_state: "al_dia" | "pendiente" | "atrasado";
+  reason: string;
+  overdue_periods: string[];
+}
+
 interface Registration {
   id: string;
   full_name: string;
@@ -36,6 +44,7 @@ interface Registration {
   guardian_email: string;
   emergency_contact: string;
   status: RegistrationStatus;
+  payment_standing?: PaymentStanding | null;
   review_note: string;
   created_at: string;
 }
@@ -59,6 +68,19 @@ const FILTERS: { value: RegistrationStatus | "all"; label: string }[] = [
   { value: "rejected", label: "Rechazados" },
 ];
 
+type PaymentFilter = "all" | "active" | "inactive";
+
+/** Activo = a paz y salvo (sin mensualidades vencidas); Inactivo = en mora. */
+const isActivePlayer = (r: Registration) => r.payment_standing?.paz_y_salvo !== false;
+
+const overdueLabel = (standing: PaymentStanding) => {
+  const n = standing.overdue_periods.length;
+  return n > 0 ? `${n} mensualidad${n === 1 ? "" : "es"} vencida${n === 1 ? "" : "s"}` : standing.reason;
+};
+
+const PAGE_SIZE = 100;
+const MAX_PAGES = 20;
+
 const ageFrom = (birth: string | null) => {
   if (!birth) return null;
   const d = new Date(birth);
@@ -73,6 +95,7 @@ export function RegistrationsPanel() {
   const [denied, setDenied] = useState(false);
   const [filter, setFilter] = useState<RegistrationStatus | "all">("pending");
   const [search, setSearch] = useState("");
+  const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>("all");
 
   const [confirming, setConfirming] = useState<Registration | null>(null);
   const [form, setForm] = useState({ categoryId: "", groupId: "", position: "Mediocampista", note: "" });
@@ -85,9 +108,18 @@ export function RegistrationsPanel() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const { data } = await api.get<{ results: Registration[] }>("/players/", { params: { page_size: 100 } });
+      // Se cargan todas las páginas para que los conteos (incluidos Activos /
+      // Inactivos) cubran a todos los deportistas, no solo los primeros 100.
+      const all: Registration[] = [];
+      for (let page = 1; page <= MAX_PAGES; page += 1) {
+        const { data } = await api.get<{ results: Registration[]; next: string | null }>("/players/", {
+          params: { page_size: PAGE_SIZE, page },
+        });
+        all.push(...data.results);
+        if (!data.next) break;
+      }
       setDenied(false);
-      setRows(data.results);
+      setRows(all);
     } catch (error) {
       if (isAxiosError(error) && error.response?.status === 403) {
         setDenied(true);
@@ -119,10 +151,24 @@ export function RegistrationsPanel() {
       rows.filter((r) => {
         const okStatus = filter === "all" || r.status === filter;
         const okSearch = (r.full_name || "").toLowerCase().includes(search.toLowerCase());
-        return okStatus && okSearch;
+        const okPayment =
+          filter !== "confirmed" ||
+          paymentFilter === "all" ||
+          (paymentFilter === "active" ? isActivePlayer(r) : !isActivePlayer(r));
+        return okStatus && okSearch && okPayment;
       }),
-    [rows, filter, search]
+    [rows, filter, search, paymentFilter]
   );
+
+  const paymentCounts = useMemo(() => {
+    const base = { active: 0, inactive: 0 };
+    rows.forEach((r) => {
+      if (r.status !== "confirmed") return;
+      if (isActivePlayer(r)) base.active += 1;
+      else base.inactive += 1;
+    });
+    return base;
+  }, [rows]);
 
   const counts = useMemo(() => {
     const base: Record<RegistrationStatus, number> = { pending: 0, confirmed: 0, rejected: 0 };
@@ -232,13 +278,40 @@ export function RegistrationsPanel() {
                 size="sm"
                 variant={filter === f.value ? "default" : "secondary"}
                 className="rounded-full shrink-0"
-                onClick={() => setFilter(f.value)}
+                onClick={() => {
+                  setFilter(f.value);
+                  setPaymentFilter("all");
+                }}
               >
                 {f.label}
               </Button>
             ))}
           </div>
         </div>
+
+        {filter === "confirmed" && (
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Estado de pago de los confirmados">
+            {([
+              { value: "all", label: "Todos" },
+              { value: "active", label: `Activos (${paymentCounts.active})` },
+              { value: "inactive", label: `Inactivos (${paymentCounts.inactive})` },
+            ] as const).map((f) => (
+              <Button
+                key={f.value}
+                size="sm"
+                variant={paymentFilter === f.value ? "default" : "secondary"}
+                className="rounded-full shrink-0"
+                aria-pressed={paymentFilter === f.value}
+                onClick={() => setPaymentFilter(f.value)}
+              >
+                {f.label}
+              </Button>
+            ))}
+            <p className="w-full text-xs text-muted-foreground">
+              Inactivos: deportistas en mora (con mensualidades vencidas, no están a paz y salvo).
+            </p>
+          </div>
+        )}
 
         {loading ? (
           <p className="text-sm text-muted-foreground py-6 text-center">Cargando registros...</p>
@@ -256,6 +329,19 @@ export function RegistrationsPanel() {
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="font-medium truncate">{r.full_name || "Sin nombre"}</p>
                         <Badge variant={meta.variant} className="text-[10px]">{meta.label}</Badge>
+                        {r.status === "confirmed" && r.payment_standing && (
+                          r.payment_standing.paz_y_salvo ? (
+                            <Badge variant="outline" className="text-[10px]">Activo</Badge>
+                          ) : (
+                            <Badge
+                              variant="outline"
+                              className="text-[10px] border-destructive/40 bg-destructive/10 text-destructive"
+                              title={r.payment_standing.reason}
+                            >
+                              Inactivo · En mora
+                            </Badge>
+                          )
+                        )}
                       </div>
                       <p className="text-xs text-muted-foreground mt-1">
                         {age !== null ? `${age} años` : "Edad sin registrar"}
@@ -274,6 +360,9 @@ export function RegistrationsPanel() {
                           {r.group ? ` ${r.group.name}` : ""}
                           {r.position ? ` · ${r.position}` : ""}
                         </p>
+                      )}
+                      {r.status === "confirmed" && r.payment_standing && !r.payment_standing.paz_y_salvo && (
+                        <p className="text-xs text-destructive mt-1">{overdueLabel(r.payment_standing)}</p>
                       )}
                       {r.status === "rejected" && r.review_note && (
                         <p className="text-xs text-destructive mt-1">Motivo: {r.review_note}</p>
