@@ -12,14 +12,22 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
-  CheckCircle2, XCircle, AlertCircle, Search, ClipboardCheck, Percent, Users, CalendarDays,
+  CheckCircle2, XCircle, AlertCircle, Search, ClipboardCheck, Percent, Users, CalendarDays, Loader2, Check,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
 import api from "@/lib/api";
-import { useUnsavedChangesPrompt } from "@/hooks/use-unsaved-changes-prompt";
 
 type Status = "present" | "late" | "absent" | "excused";
+type RowSaveState = "saving" | "saved";
+type MarkEntry = { player_id: string; status: Status };
+
+const apiErrorMessage = (error: unknown): string | null => {
+  if (!isAxiosError(error)) return null;
+  const data = error.response?.data as { error?: { message?: string } } | undefined;
+  const message = data?.error?.message;
+  return typeof message === "string" && message ? message : null;
+};
 
 interface ApiSessionBrief {
   id: string;
@@ -106,7 +114,8 @@ export default function Attendance() {
   const [roster, setRoster] = useState<RosterPlayer[]>([]);
   const [current, setCurrent] = useState<Record<string, Status>>({});
   const [rosterLoading, setRosterLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
+  // Indicador por fila del guardado automático (spinner → "Guardado").
+  const [rowSave, setRowSave] = useState<Record<string, RowSaveState>>({});
 
   const [history, setHistory] = useState<SessionAttendanceResponse[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
@@ -136,12 +145,135 @@ export default function Attendance() {
       .finally(() => setSessionsLoading(false));
   }, [requestedSessionId]);
 
+  // ---- Guardado automático por clic -------------------------------------
+  // Cada clic se guarda al instante con `mark-attendance/` enviando SOLO los
+  // deportistas tocados (el backend hace upsert por deportista y no borra ni
+  // modifica los registros de los demás).
+  // - Por deportista hay como máximo una petición en vuelo; los clics que
+  //   llegan mientras tanto se acumulan en `pendingRef` (solo el último) y se
+  //   envían al terminar la anterior → el último clic siempre gana, sin que
+  //   una respuesta vieja pise a una nueva.
+  // - Deportistas distintos guardan en peticiones independientes.
+  // - Si falla, se vuelve al último valor confirmado por el servidor.
+  const savedRef = useRef<Record<string, Status>>({}); // último valor confirmado por el backend
+  const inFlightRef = useRef<Set<string>>(new Set());
+  const pendingRef = useRef<Record<string, Status>>({});
+  const savedTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const autosaveGenRef = useRef(0); // invalida respuestas de una sesión anterior
+  const historyTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+
+  const resetAutosave = (initial: Record<string, Status>) => {
+    autosaveGenRef.current += 1;
+    savedRef.current = { ...initial };
+    inFlightRef.current = new Set();
+    pendingRef.current = {};
+    Object.values(savedTimersRef.current).forEach(clearTimeout);
+    savedTimersRef.current = {};
+    setRowSave({});
+  };
+
+  const setRowState = (playerIds: string[], state: RowSaveState | null) => {
+    playerIds.forEach((id) => {
+      clearTimeout(savedTimersRef.current[id]);
+      delete savedTimersRef.current[id];
+    });
+    setRowSave((prev) => {
+      const next = { ...prev };
+      playerIds.forEach((id) => { if (state) next[id] = state; else delete next[id]; });
+      return next;
+    });
+    if (state === "saved") {
+      playerIds.forEach((id) => {
+        savedTimersRef.current[id] = setTimeout(() => {
+          delete savedTimersRef.current[id];
+          setRowSave((prev) => {
+            if (prev[id] !== "saved") return prev;
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+        }, 2000);
+      });
+    }
+  };
+
+  const sendBatch = (entries: MarkEntry[]) => {
+    const gen = autosaveGenRef.current;
+    const targetSession = sessionIdRef.current;
+    const ids = entries.map((e) => e.player_id);
+    ids.forEach((id) => inFlightRef.current.add(id));
+    setRowState(ids, "saving");
+
+    // Al terminar, cada deportista con un clic pendiente se reenvía con su último valor.
+    const flushPending = (): string[] => {
+      const next: MarkEntry[] = [];
+      const done: string[] = [];
+      ids.forEach((id) => {
+        inFlightRef.current.delete(id);
+        const pending = pendingRef.current[id];
+        if (pending) {
+          delete pendingRef.current[id];
+          next.push({ player_id: id, status: pending });
+        } else done.push(id);
+      });
+      if (next.length) sendBatch(next);
+      return done;
+    };
+
+    api
+      .post<SessionAttendanceResponse>(`/training-sessions/${targetSession}/mark-attendance/`, { entries })
+      .then(() => {
+        if (autosaveGenRef.current !== gen) return;
+        entries.forEach((e) => { savedRef.current[e.player_id] = e.status; });
+        const byId = Object.fromEntries(entries.map((e) => [e.player_id, e.status]));
+        setRoster((r) => r.map((p) => (p.player_id in byId ? { ...p, status: byId[p.player_id] } : p)));
+        const done = flushPending();
+        setRowState(done, "saved");
+        clearTimeout(historyTimerRef.current);
+        historyTimerRef.current = setTimeout(() => loadHistory(), 1500);
+      })
+      .catch((error) => {
+        if (autosaveGenRef.current !== gen) return;
+        const done = flushPending();
+        // Sin un clic más reciente en cola: se revierte al último valor guardado.
+        setCurrent((c) => {
+          const next = { ...c };
+          done.forEach((id) => {
+            const saved = savedRef.current[id];
+            if (saved) next[id] = saved; else delete next[id];
+          });
+          return next;
+        });
+        setRowState(done, null);
+        toast.error(apiErrorMessage(error) ?? "No se pudo guardar la asistencia");
+      });
+  };
+
+  const enqueue = (entries: MarkEntry[]) => {
+    if (!entries.length || !sessionIdRef.current) return;
+    setCurrent((c) => ({ ...c, ...Object.fromEntries(entries.map((e) => [e.player_id, e.status])) }));
+    const toSend: MarkEntry[] = [];
+    entries.forEach((e) => {
+      if (inFlightRef.current.has(e.player_id)) pendingRef.current[e.player_id] = e.status;
+      else toSend.push(e);
+    });
+    if (toSend.length) sendBatch(toSend);
+  };
+
+  useEffect(() => () => {
+    Object.values(savedTimersRef.current).forEach(clearTimeout);
+    clearTimeout(historyTimerRef.current);
+  }, []);
+
   // Evita que la respuesta de una sesión anterior (más lenta) sobreescriba
   // por accidente la de la sesión seleccionada más recientemente.
   const rosterRequestRef = useRef(0);
 
   const loadRoster = useCallback(async (id: string) => {
     const requestId = ++rosterRequestRef.current;
+    resetAutosave({}); // las respuestas de la sesión anterior ya no tocan esta pantalla
     setRosterLoading(true);
     try {
       const { data } = await api.get<SessionAttendanceResponse>(`/training-sessions/${id}/roster/`);
@@ -150,6 +282,7 @@ export default function Attendance() {
       setRoster(data.roster);
       const initial: Record<string, Status> = {};
       data.roster.forEach((p) => { if (p.status) initial[p.player_id] = p.status; });
+      resetAutosave(initial);
       setCurrent(initial);
     } catch {
       if (rosterRequestRef.current === requestId) toast.error("No se pudo cargar el listado de convocados");
@@ -199,49 +332,10 @@ export default function Attendance() {
     ? Math.round(historyRates.reduce((a, b) => a + b, 0) / historyRates.length)
     : null;
 
-  // "Sucio" = lo marcado en pantalla (`current`) difiere de lo último
-  // realmente guardado para esa sesión (`roster[].status`) — se recalcula
-  // cada vez que se guarda, porque `save()` refresca `roster` con la
-  // respuesta del backend.
-  const isDirty = useMemo(
-    () => roster.some((p) => (current[p.player_id] ?? null) !== (p.status ?? null)),
-    [roster, current],
-  );
-
-  useUnsavedChangesPrompt(
-    "Tienes cambios de asistencia sin guardar. Si sales de esta pantalla se perderán. ¿Deseas continuar?",
-    isDirty,
-  );
-
-  const mark = (playerId: string, status: Status) =>
-    setCurrent((c) => ({ ...c, [playerId]: status }));
+  const mark = (playerId: string, status: Status) => enqueue([{ player_id: playerId, status }]);
 
   const markAll = (status: Status) =>
-    setCurrent((c) => ({ ...c, ...Object.fromEntries(list.map((p) => [p.player_id, status])) }));
-
-  const clear = () => setCurrent({});
-
-  const save = async () => {
-    const entries = Object.entries(current).map(([player_id, status]) => ({ player_id, status }));
-    if (!entries.length) {
-      toast.error("Marca la asistencia de al menos un deportista");
-      return;
-    }
-    setSaving(true);
-    try {
-      const { data } = await api.post<SessionAttendanceResponse>(
-        `/training-sessions/${sessionId}/mark-attendance/`,
-        { entries }
-      );
-      setRoster(data.roster);
-      toast.success("Asistencia guardada");
-      loadHistory();
-    } catch {
-      toast.error("No se pudo guardar la asistencia");
-    } finally {
-      setSaving(false);
-    }
-  };
+    enqueue(list.filter((p) => current[p.player_id] !== status).map((p) => ({ player_id: p.player_id, status })));
 
   if (denied) {
     return (
@@ -262,16 +356,6 @@ export default function Attendance() {
           <div>
             <h1 className="text-2xl sm:text-3xl font-display font-bold">Asistencia</h1>
             <p className="text-muted-foreground mt-1">Control de asistencia a entrenamientos y partidos</p>
-          </div>
-          <div className="flex items-center gap-3">
-            {isDirty && (
-              <span className="flex items-center gap-1.5 text-xs font-medium text-[hsl(var(--kpi-amber))]">
-                <AlertCircle className="w-3.5 h-3.5" /> Cambios sin guardar
-              </span>
-            )}
-            <Button className="gap-2" onClick={save} disabled={saving || !sessionId}>
-              <ClipboardCheck className="w-4 h-4" /> {saving ? "Guardando..." : "Guardar asistencia"}
-            </Button>
           </div>
         </div>
 
@@ -332,8 +416,8 @@ export default function Attendance() {
                       <CalendarDays className="w-3.5 h-3.5" /> {displaySession.category} • {shortDate(displaySession.scheduled_at)} • {timeOf(displaySession.scheduled_at)} • {displaySession.location || "Sin ubicación"}
                     </span>
                     <span className="flex-1" />
+                    <span className="text-muted-foreground">Cada marca se guarda automáticamente</span>
                     <Button size="sm" variant="outline" onClick={() => markAll("present")}>Marcar todos presentes</Button>
-                    <Button size="sm" variant="ghost" onClick={clear}>Limpiar</Button>
                   </div>
 
                   <div className="space-y-2">
@@ -358,6 +442,15 @@ export default function Attendance() {
                                 </p>
                               </div>
                             </div>
+                            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                            <span className="h-4 sm:w-20 flex items-center sm:justify-end text-xs text-muted-foreground" aria-live="polite">
+                              {rowSave[p.player_id] === "saving" && (
+                                <><Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" /> Guardando</>
+                              )}
+                              {rowSave[p.player_id] === "saved" && (
+                                <span className="flex items-center text-primary"><Check className="w-3.5 h-3.5 mr-1" /> Guardado</span>
+                              )}
+                            </span>
                             <div className="grid grid-cols-2 sm:flex gap-1">
                               {(Object.keys(statusMeta) as Status[]).map((s) => {
                                 const Icon = statusMeta[s].icon;
@@ -374,6 +467,7 @@ export default function Attendance() {
                                   </Button>
                                 );
                               })}
+                            </div>
                             </div>
                           </motion.div>
                         ))}
