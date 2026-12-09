@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Gamepad2, Dumbbell, Trash2, Plus, Clock, ImageOff } from "lucide-react";
 import { toast } from "sonner";
-import { type BoardListItem, listBoards, deleteBoard } from "./Games";
+import { type BoardListItem, boardPath, listBoards, deleteBoard } from "./Games";
 
 const formatDateTime = (iso: string) =>
   new Date(iso).toLocaleString("es-CO", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -135,7 +135,7 @@ const Gamification = () => {
                   <div className="relative">
                     <button
                       type="button"
-                      onClick={() => navigate(`/gamification/${board.id}`)}
+                      onClick={() => navigate(boardPath(board))}
                       className="block w-full aspect-[4/3] bg-muted/40 overflow-hidden"
                     >
                       {board.thumbnail && !brokenThumbnails.has(board.id) ? (
@@ -175,7 +175,7 @@ const Gamification = () => {
                     </AlertDialog>
                   </div>
                   <div className="p-3">
-                    <button type="button" onClick={() => navigate(`/gamification/${board.id}`)} className="text-left w-full">
+                    <button type="button" onClick={() => navigate(boardPath(board))} className="text-left w-full">
                       <p className="text-sm font-semibold text-foreground truncate">{board.name}</p>
                     </button>
                     <div className="flex flex-wrap items-center gap-1.5 mt-1.5">

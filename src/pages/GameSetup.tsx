@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { isAxiosError } from "axios";
 import api from "@/lib/api";
-import { createBoard, listBoards } from "./Games";
+import { boardPath, createBoard, listBoards } from "./Games";
 
 interface EventOption {
   id: string;
@@ -100,7 +100,7 @@ const GameSetup = () => {
     setCreating(true);
     try {
       const board = await createBoard({ name: name.trim(), training_session_id: sessionId });
-      navigate(`/gamification/${board.id}`);
+      navigate(boardPath(board));
     } catch (error) {
       const detail = isAxiosError(error)
         ? (error.response?.data as { error?: { message?: string } } | undefined)?.error?.message

@@ -8,8 +8,11 @@ import html2canvas from "html2canvas";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { FieldDraggable } from "@/components/FieldDraggable";
 import {
-  ArrowLeft, Save, Download, Undo2, Redo2, Trash2, Eraser, Settings2, Plus, X, Pencil,
+  ArrowLeft, Save, Download, Undo2, Redo2, Trash2, Eraser, Settings2, Plus, X, Pencil, RotateCcw, RotateCw,
 } from "lucide-react";
+import {
+  BoardObject, OBJ_CATALOG, OBJ_GROUPS, ObjectPreview, specOf, type ObjKind,
+} from "@/components/board/BoardObjects";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -20,17 +23,16 @@ import { Slider } from "@/components/ui/slider";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import api from "@/lib/api";
-import { type BoardDetail, createBoard, getBoard, updateBoard, uploadThumbnail } from "./Games";
+import { type BoardDetail, boardPath, createBoard, getBoard, updateBoard, uploadThumbnail } from "./Games";
 
 // ---------------------------------------------------------------------------
 // Tipos de la escena (guardada en `board.scene`, JSON libre en el backend)
 // ---------------------------------------------------------------------------
 
-type ObjKind =
-  | "cone" | "hurdle" | "ring" | "ladder" | "pole" | "dummy" | "goal"
-  | "ball" | "rival" | "text" | "shape" | "card_yellow" | "card_red" | "vest";
-
-interface MarkerItem { id: string; type: "marker"; kind: ObjKind; x: number; y: number }
+// `rotation` y `label` son opcionales: los objetos guardados antes de que
+// existieran se cargan igual (sin rotar, texto por defecto). El tamaño no se
+// guarda: se deriva del tipo al dibujar (ver `components/board/BoardObjects`).
+interface MarkerItem { id: string; type: "marker"; kind: ObjKind; x: number; y: number; rotation?: number; label?: string }
 interface PlayerToken { id: string; type: "player"; team: "A" | "B"; number: string; name: string; playerId?: string; x: number; y: number }
 type SceneItem = MarkerItem | PlayerToken;
 
@@ -48,22 +50,9 @@ interface PlayerSettings { size: number; showBall: boolean; showGridOnDrag: bool
 const DEFAULT_PLAYER_SETTINGS: PlayerSettings = { size: 40, showBall: true, showGridOnDrag: false, snapToGrid: false };
 const DEFAULT_LINE_STYLE: LineStyle = { shape: "straight", dashed: false, end: "arrow", color: "#111827", thickness: 3 };
 
-const OBJ_CATALOG: { kind: ObjKind; label: string; emoji: string }[] = [
-  { kind: "cone", label: "Cono", emoji: "🔶" },
-  { kind: "hurdle", label: "Valla", emoji: "🚧" },
-  { kind: "ring", label: "Aro", emoji: "⭕" },
-  { kind: "ladder", label: "Escalera", emoji: "🪜" },
-  { kind: "pole", label: "Pica", emoji: "📍" },
-  { kind: "dummy", label: "Muñeco barrera", emoji: "🥋" },
-  { kind: "goal", label: "Mini arco", emoji: "🥅" },
-  { kind: "ball", label: "Balón", emoji: "⚽" },
-  { kind: "rival", label: "Rival", emoji: "🔴" },
-  { kind: "shape", label: "Forma", emoji: "⬛" },
-  { kind: "text", label: "Texto", emoji: "🔤" },
-  { kind: "card_yellow", label: "Tarjeta amarilla", emoji: "🟨" },
-  { kind: "card_red", label: "Tarjeta roja", emoji: "🟥" },
-  { kind: "vest", label: "Chaleco", emoji: "🦺" },
-];
+// Objetos grandes y planos (zonas, porterías, escalera) van por debajo de los
+// pequeños para que un cono o un balón encima de ellos se pueda seleccionar.
+const LOW_LAYER_KINDS = new Set<string>(["shape", "goal", "goal_full", "ladder", "ring"]);
 
 const LINE_COLORS = [
   { value: "#111827", label: "Negro" },
@@ -307,10 +296,16 @@ interface TrainingSetupState {
 }
 
 const GameEditor = () => {
+  // `id` es el segmento de la ruta: el slug del juego o un UUID de un enlace
+  // antiguo (el backend acepta ambos). Las llamadas posteriores usan el UUID
+  // real (`board.id`), y la URL se reemplaza por el slug al cargar.
   const { id } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
   const fieldRef = useRef<HTMLDivElement>(null);
+  // Segmento de URL al que ya se navegó con el juego cargado (canonicalización
+  // a slug): evita volver a pedir el mismo juego al cambiar la URL.
+  const canonicalizedSlug = useRef<string | null>(null);
 
   // Sin `:id` en la ruta = sesión de entrenamiento: arranca solo en memoria,
   // sin `TacticBoard` real, hasta que se presiona "Guardar" (ver handleSave).
@@ -341,11 +336,22 @@ const GameEditor = () => {
   const [roster, setRoster] = useState<{ id: string; name: string; position: string }[]>([]);
   const [trainingSessionId, setTrainingSessionId] = useState<string | null>(null);
 
+  const [fieldWidth, setFieldWidth] = useState(0);
+  const hasBoard = board !== null;
+
   useEffect(() => {
     if (!id) return;
+    if (canonicalizedSlug.current === id) {
+      canonicalizedSlug.current = null;
+      return;
+    }
     setLoading(true);
     getBoard(id)
       .then((data) => {
+        if (data.slug && data.slug !== id) {
+          canonicalizedSlug.current = data.slug;
+          navigate(boardPath(data), { replace: true, state: location.state });
+        }
         setBoard(data);
         setName(data.name);
         setCourtType(data.court_type || "full");
@@ -359,7 +365,19 @@ const GameEditor = () => {
         if (isAxiosError(error) && (error.response?.status === 404 || error.response?.status === 403)) setNotFound(true);
       })
       .finally(() => setLoading(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
+
+  // Ancho real del campo en px: los objetos se dibujan en proporción a él
+  // (un balón es más chico que un arco en cualquier pantalla).
+  useEffect(() => {
+    const el = fieldRef.current;
+    if (!el) return;
+    setFieldWidth(el.getBoundingClientRect().width);
+    const observer = new ResizeObserver(([entry]) => setFieldWidth(entry.contentRect.width));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [loading, hasBoard]);
 
   useEffect(() => {
     if (!isTraining) return;
@@ -367,6 +385,7 @@ const GameEditor = () => {
     const now = new Date().toISOString();
     setBoard({
       id: "training",
+      slug: "",
       name: state?.name || "Sesión de entrenamiento",
       board_type: "training",
       category: state?.category ?? null,
@@ -428,8 +447,11 @@ const GameEditor = () => {
 
   const addMarker = (kind: ObjKind) => {
     pushHistory();
-    const item: MarkerItem = { id: `m-${Date.now()}-${Math.random()}`, type: "marker", kind, x: 50, y: 50 };
+    // Cada objeto nuevo cae un poco desplazado del anterior para no apilarse.
+    const offset = (scene.objects.filter((o) => o.type === "marker").length % 6) * 3 - 7.5;
+    const item: MarkerItem = { id: `m-${Date.now()}-${Math.random()}`, type: "marker", kind, x: 50 + offset, y: 50 + offset };
     setScene((s) => ({ ...s, objects: [...s.objects, item] }));
+    setSelectedId(item.id);
   };
 
   const addPlayerFromRoster = (player: { id: string; name: string }) => {
@@ -449,6 +471,11 @@ const GameEditor = () => {
       ...s,
       objects: s.objects.map((o) => (o.id === itemId ? { ...o, x: snapVal(pos.x, snap), y: snapVal(pos.y, snap) } : o)),
     }));
+  };
+
+  const updateMarker = (itemId: string, patch: Partial<MarkerItem>, withHistory = true) => {
+    if (withHistory) pushHistory();
+    setScene((s) => ({ ...s, objects: s.objects.map((o) => (o.id === itemId && o.type === "marker" ? { ...o, ...patch } : o)) }));
   };
 
   const updatePlayerToken = (itemId: string, patch: Partial<PlayerToken>) => {
@@ -520,6 +547,8 @@ const GameEditor = () => {
 
   const selectedLine = scene.lines.find((l) => l.id === selectedId) ?? null;
   const selectedPlayerToken = scene.objects.find((o) => o.id === selectedId && o.type === "player") as PlayerToken | undefined;
+  const selectedMarker = scene.objects.find((o) => o.id === selectedId && o.type === "marker") as MarkerItem | undefined;
+  const selectedMarkerSpec = selectedMarker ? specOf(selectedMarker.kind) : undefined;
 
   const allMarkers = useCallback(() => {
     const ends = new Set<LineEnd>(scene.lines.map((l) => l.end).filter((e) => e !== "none"));
@@ -560,7 +589,7 @@ const GameEditor = () => {
         const blob = await captureThumbnail();
         if (blob) await uploadThumbnail(created.id, blob);
         toast.success("Sesión guardada");
-        navigate(`/gamification/${created.id}`, { replace: true });
+        navigate(boardPath(created), { replace: true });
       } catch (error) {
         const detail = isAxiosError(error)
           ? (error.response?.data as { error?: { message?: string } } | undefined)?.error?.message
@@ -572,10 +601,10 @@ const GameEditor = () => {
       return;
     }
 
-    if (!id) return;
+    if (!board) return;
     setSaving(true);
     try {
-      const updated = await updateBoard(id, {
+      const updated = await updateBoard(board.id, {
         name: name.trim() || board?.name,
         court_type: courtType,
         field_color: fieldColor,
@@ -584,8 +613,13 @@ const GameEditor = () => {
         scene,
       });
       setBoard(updated);
+      // Renombrar regenera el slug: la URL sigue al nombre sin recargar.
+      if (updated.slug && updated.slug !== id) {
+        canonicalizedSlug.current = updated.slug;
+        navigate(boardPath(updated), { replace: true, state: location.state });
+      }
       const blob = await captureThumbnail();
-      if (blob) await uploadThumbnail(id, blob);
+      if (blob) await uploadThumbnail(updated.id, blob);
       toast.success("Juego guardado");
     } catch {
       toast.error("No se pudo guardar el juego");
@@ -811,12 +845,17 @@ const GameEditor = () => {
                       y={o.y}
                       onMove={(pos) => moveItem(o.id, pos)}
                       onClick={() => setSelectedId(o.id)}
-                      className={`absolute cursor-grab active:cursor-grabbing select-none ${selectedId === o.id ? "z-20" : "z-10"}`}
+                      className={`absolute cursor-grab active:cursor-grabbing select-none ${selectedId === o.id ? "z-20" : o.type === "marker" && LOW_LAYER_KINDS.has(o.kind) ? "z-[5]" : "z-10"}`}
                     >
                       {o.type === "marker" ? (
-                        <span className="text-2xl drop-shadow-md" style={{ filter: selectedId === o.id ? "drop-shadow(0 0 4px white)" : undefined }}>
-                          {OBJ_CATALOG.find((c) => c.kind === o.kind)?.emoji ?? "❔"}
-                        </span>
+                        <BoardObject
+                          kind={o.kind}
+                          label={o.label}
+                          rotation={o.rotation}
+                          selected={selectedId === o.id}
+                          fieldWidth={fieldWidth}
+                          playerSize={playerSettings.size}
+                        />
                       ) : (
                         <div className="flex flex-col items-center gap-0.5">
                           <div
@@ -850,6 +889,46 @@ const GameEditor = () => {
                   {selectedLine && <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => setSelectedId(null)}><X className="w-3.5 h-3.5" /></Button>}
                 </div>
                 <LineStyleEditor value={selectedLine ?? nextLineStyle} onChange={selectedLine ? updateSelectedLine : (p) => setNextLineStyle((s) => ({ ...s, ...p }))} />
+              </div>
+            )}
+
+            {selectedMarker && (
+              <div className="glass-card-elevated p-2.5 sm:p-4 space-y-2.5">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-lg bg-emerald-900/40 border border-border flex items-center justify-center p-1.5 flex-shrink-0">
+                    <ObjectPreview kind={selectedMarker.kind} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-foreground truncate">{selectedMarkerSpec?.label ?? "Objeto"}</p>
+                    {selectedMarkerSpec?.hint && <p className="text-[10px] text-muted-foreground">{selectedMarkerSpec.hint}</p>}
+                  </div>
+                  <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => setSelectedId(null)}><X className="w-3.5 h-3.5" /></Button>
+                </div>
+                {selectedMarker.kind === "text" && (
+                  <Input
+                    value={selectedMarker.label ?? ""}
+                    onChange={(e) => updateMarker(selectedMarker.id, { label: e.target.value.slice(0, 60) }, false)}
+                    placeholder="Escribe la nota…"
+                    autoFocus
+                  />
+                )}
+                <div className="flex items-center gap-1.5">
+                  {selectedMarkerSpec?.rotatable && (
+                    <>
+                      <Button size="sm" variant="outline" className="gap-1.5 flex-1" title="Girar a la izquierda"
+                        onClick={() => updateMarker(selectedMarker.id, { rotation: ((selectedMarker.rotation ?? 0) - 45 + 360) % 360 })}>
+                        <RotateCcw className="w-3.5 h-3.5" /> 45°
+                      </Button>
+                      <Button size="sm" variant="outline" className="gap-1.5 flex-1" title="Girar a la derecha"
+                        onClick={() => updateMarker(selectedMarker.id, { rotation: ((selectedMarker.rotation ?? 0) + 45) % 360 })}>
+                        <RotateCw className="w-3.5 h-3.5" /> 45°
+                      </Button>
+                    </>
+                  )}
+                  <Button size="sm" variant="outline" className="gap-1.5 text-destructive hover:text-destructive" onClick={deleteSelected} title="Quitar del campo">
+                    <Trash2 className="w-3.5 h-3.5" /> Quitar
+                  </Button>
+                </div>
               </div>
             )}
 
@@ -896,13 +975,34 @@ const GameEditor = () => {
                 </div>
               </TabsContent>
               <TabsContent value="objetos">
-                <div className="glass-card grid grid-cols-3 sm:grid-cols-2 gap-1.5 p-2 sm:p-3">
-                  {OBJ_CATALOG.map((o) => (
-                    <button key={o.kind} onClick={() => addMarker(o.kind)} title={o.label}
-                      className="flex flex-col sm:flex-row items-center gap-0.5 sm:gap-2 px-1.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border text-[10px] sm:text-xs hover:border-primary/50 hover:bg-muted/40 transition-colors">
-                      <span className="text-base">{o.emoji}</span>
-                      <span className="truncate">{o.label}</span>
-                    </button>
+                <div className="glass-card p-2.5 sm:p-3 space-y-3 max-h-[52vh] lg:max-h-[560px] overflow-y-auto">
+                  <p className="text-[11px] text-muted-foreground">
+                    Toca un objeto para agregarlo al campo. Cada uno aparece a su escala: un balón es más pequeño que un arco.
+                  </p>
+                  {OBJ_GROUPS.map((group) => (
+                    <div key={group.id}>
+                      <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-1.5">{group.label}</p>
+                      <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-3 gap-1.5">
+                        {OBJ_CATALOG.filter((o) => o.group === group.id).map((o) => (
+                          <button
+                            key={o.kind}
+                            type="button"
+                            onClick={() => addMarker(o.kind)}
+                            title={`Agregar ${o.label.toLowerCase()}`}
+                            className="group/obj flex flex-col items-center gap-1 rounded-xl border border-border bg-muted/20 p-1.5 pb-2 text-center transition-all hover:border-primary/60 hover:bg-primary/5 hover:-translate-y-0.5 hover:shadow-lg active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                          >
+                            <span
+                              className="w-full h-12 rounded-lg flex items-center justify-center p-2 transition-transform group-hover/obj:scale-110"
+                              style={{ background: "radial-gradient(circle at 50% 60%, rgba(45,138,46,0.45), rgba(37,118,42,0.15) 70%)" }}
+                            >
+                              <ObjectPreview kind={o.kind} />
+                            </span>
+                            <span className="text-[10px] sm:text-[11px] font-medium leading-tight text-foreground line-clamp-2">{o.label}</span>
+                            {o.hint && <span className="text-[9px] leading-none text-muted-foreground">{o.hint}</span>}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   ))}
                 </div>
               </TabsContent>

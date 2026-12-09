@@ -20,6 +20,8 @@ export interface BoardTrainingSession {
 
 export interface BoardListItem {
   id: string;
+  /** Segmento legible de la URL del editor (`/gamification/<slug>`). */
+  slug: string;
   name: string;
   board_type: BoardType;
   category: BoardCategory | null;
@@ -44,13 +46,18 @@ export interface BoardDetail extends BoardListItem {
   scene: BoardScene;
 }
 
+/** Ruta del editor de un juego: usa el slug y cae al UUID si aún no llegó. */
+export const boardPath = (board: Pick<BoardListItem, "id" | "slug">) =>
+  `/gamification/${board.slug || board.id}`;
+
 export const listBoards = async (params?: { category?: string; group?: string; board_type?: BoardType }) => {
   const { data } = await api.get<{ results: BoardListItem[]; count: number }>("/boards/", { params });
   return data;
 };
 
-export const getBoard = async (id: string) => {
-  const { data } = await api.get<BoardDetail>(`/boards/${id}/`);
+/** `idOrSlug`: el backend resuelve tanto el UUID como el slug. */
+export const getBoard = async (idOrSlug: string) => {
+  const { data } = await api.get<BoardDetail>(`/boards/${idOrSlug}/`);
   return data;
 };
 
