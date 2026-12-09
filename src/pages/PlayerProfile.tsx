@@ -16,8 +16,9 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { UserAvatar } from "@/components/UserAvatar";
 import { toast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
-import { canViewPsychologicalResults } from "@/lib/exercises";
+import { PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor, canViewPsychologicalResults } from "@/lib/exercises";
 import { PsychologicalSummary } from "@/components/PsychologicalTests";
+import { PlayerMethodologyResults } from "@/components/PlayerMethodologyResults";
 import api from "@/lib/api";
 
 type PlayerVideo = { id: string; name: string; url: string; createdAt: string };
@@ -79,6 +80,8 @@ const PlayerProfile = () => {
   const { user } = useAuth();
   // Resultados psicológicos confidenciales: solo el psicólogo (ni admin ni entrenadores).
   const canSeePsychology = canViewPsychologicalResults(user?.role);
+  // Resultados de metodologías NO psicológicas (el backend excluye la psicológica).
+  const canSeeMethodologyResults = allowedMethodologiesFor(user?.role).some((m) => m !== PSYCHOLOGICAL_CATEGORY);
   const canonicalizedSlug = useRef<string | null>(null);
   // Se muestra de inmediato lo que haya en caché (si se llegó desde el
   // listado) y se reemplaza en cuanto responde el backend, para que un
@@ -357,6 +360,8 @@ const PlayerProfile = () => {
             </ResponsiveContainer>
           </motion.div>
         </div>
+
+        {canSeeMethodologyResults && real?.id && <PlayerMethodologyResults playerId={real.id} />}
 
         {canSeePsychology && real?.id && (
           <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.28 }} className="mb-6">
