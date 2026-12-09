@@ -1,0 +1,783 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { DashboardLayout } from "@/components/DashboardLayout";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Activity, ArrowLeft, CheckCircle2, HeartPulse, Pencil, Save, User, Users, Zap } from "lucide-react";
+import {
+  Bar, BarChart, CartesianGrid, PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart,
+  ResponsiveContainer, Tooltip, XAxis, YAxis,
+} from "recharts";
+import api from "@/lib/api";
+import { toast } from "@/hooks/use-toast";
+import {
+  PhysicalLevel, physicalGroupScore, physicalLevel, physicalOverall, physicalTScore,
+} from "@/lib/physicalScore";
+
+// ---------------------------------------------------------------------------
+// Tipos (respuestas de /api/v1/physical-tests/)
+// ---------------------------------------------------------------------------
+
+interface NamedRef {
+  id: string;
+  name: string;
+}
+
+interface CategoryOption extends NamedRef {
+  groups: NamedRef[];
+}
+
+interface PlayerOption {
+  id: string;
+  full_name: string;
+  category: NamedRef | null;
+  group: NamedRef | null;
+}
+
+interface PhysicalTestMetricData {
+  exercise_id: string;
+  name: string;
+  unit: string;
+  weight: number;
+  higher_is_better: boolean;
+  value: number | null;
+  t_score: number | null;
+  percentage: number | null;
+}
+
+interface PhysicalTestGroupData {
+  name: string;
+  weight: number;
+  score: number;
+  level: PhysicalLevel;
+  metrics: PhysicalTestMetricData[];
+}
+
+interface PhysicalTestEvaluation {
+  player: { id: string; full_name: string };
+  groups: PhysicalTestGroupData[];
+  overall: { percentage: number; level: PhysicalLevel };
+  radar: { group: string; value: number }[];
+}
+
+interface PhysicalSummaryRow {
+  player: { id: string; full_name: string; category: NamedRef | null; group: NamedRef | null };
+  filled: number;
+  last_recorded_at: string | null;
+  overall: { percentage: number; level: PhysicalLevel };
+  groups: { name: string; score: number; level: PhysicalLevel }[];
+}
+
+interface PhysicalSummary {
+  total_metrics: number;
+  groups: string[];
+  evaluations: PhysicalSummaryRow[];
+}
+
+const METHODOLOGY = "fisico";
+const ALL = "all";
+
+const GROUP_ICONS: Record<string, typeof Activity> = {
+  Fuerza: Activity,
+  Velocidad: Zap,
+  Resistencia: HeartPulse,
+};
+
+const LEVEL_LABEL: Record<PhysicalLevel, string> = { bajo: "Bajo", medio: "Medio", alto: "Alto" };
+const LEVEL_BADGE: Record<PhysicalLevel, string> = {
+  bajo: "text-destructive bg-destructive/15",
+  medio: "text-[hsl(var(--kpi-amber))] bg-[hsl(var(--kpi-amber))]/15",
+  alto: "text-primary bg-primary/15",
+};
+const LEVEL_LEGEND = "0–50% Bajo · 51–80% Medio · 81–100% Alto";
+
+const TOOLTIP_STYLE = {
+  background: "hsl(var(--popover))",
+  border: "1px solid hsl(var(--border))",
+  borderRadius: 8,
+  fontSize: 12,
+  color: "hsl(var(--popover-foreground))",
+};
+
+const LevelBadge = ({ level, className = "" }: { level: PhysicalLevel; className?: string }) => (
+  <Badge className={`border-0 hover:bg-transparent ${LEVEL_BADGE[level]} ${className}`}>{LEVEL_LABEL[level]}</Badge>
+);
+
+const playerLabel = (p: PlayerOption) => (p.category ? `${p.full_name} · ${p.category.name}` : p.full_name);
+
+const formatDate = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleDateString("es-CO", { day: "2-digit", month: "short", year: "numeric" }) : "—";
+
+const PillarRadar = ({ data, height = 220 }: { data: { attr: string; value: number }[]; height?: number }) => (
+  <ResponsiveContainer width="100%" height={height}>
+    <RadarChart data={data}>
+      <PolarGrid stroke="hsl(var(--border))" />
+      <PolarAngleAxis dataKey="attr" tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }} />
+      <PolarRadiusAxis angle={90} domain={[0, 100]} tick={{ fontSize: 9, fill: "hsl(var(--muted-foreground))" }} />
+      <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(v: number) => [`${v}%`, "Puntaje"]} />
+      <Radar dataKey="value" stroke="hsl(var(--primary))" fill="hsl(var(--primary))" fillOpacity={0.25} strokeWidth={2} />
+    </RadarChart>
+  </ResponsiveContainer>
+);
+
+/** Todos los deportistas confirmados (recorre la paginación de /players/). */
+const fetchConfirmedPlayers = async (): Promise<PlayerOption[]> => {
+  const all: PlayerOption[] = [];
+  for (let page = 1; page <= 50; page += 1) {
+    const { data } = await api.get<{ results: PlayerOption[]; next: string | null }>("/players/", {
+      params: { status: "confirmed", page, page_size: 100 },
+    });
+    all.push(...data.results);
+    if (!data.next) break;
+  }
+  return all.sort((a, b) => a.full_name.localeCompare(b.full_name, "es"));
+};
+
+// ---------------------------------------------------------------------------
+// Pestaña "Evaluar"
+// ---------------------------------------------------------------------------
+
+const EvaluarTab = ({
+  categories, players, playersLoading, categoryId, onCategoryChange, groupId, onGroupChange, playerId,
+  onPlayerChange, onSaved,
+}: {
+  categories: CategoryOption[];
+  players: PlayerOption[];
+  playersLoading: boolean;
+  categoryId: string;
+  onCategoryChange: (id: string) => void;
+  groupId: string;
+  onGroupChange: (id: string) => void;
+  playerId: string;
+  onPlayerChange: (id: string) => void;
+  onSaved: () => void;
+}) => {
+  const selectedCategory = categories.find((c) => c.id === categoryId) ?? null;
+  const roster = useMemo(
+    () => players.filter((p) => p.category?.id === categoryId && (!groupId || p.group?.id === groupId)),
+    [players, categoryId, groupId],
+  );
+
+  useEffect(() => {
+    if (playersLoading) return;
+    if (!roster.some((p) => p.id === playerId)) onPlayerChange(roster[0]?.id ?? "");
+  }, [roster, playerId, playersLoading, onPlayerChange]);
+
+  // Avance por deportista (cuántas pruebas tiene registradas) para el selector.
+  const [completion, setCompletion] = useState<{ total: number; players: Record<string, number> }>({ total: 0, players: {} });
+  const loadCompletion = useCallback(async () => {
+    if (!categoryId) return;
+    try {
+      const { data } = await api.get<{ total: number; players: Record<string, number> }>("/physical-tests/", {
+        params: { methodology: METHODOLOGY, category_id: categoryId, group_id: groupId || undefined },
+      });
+      setCompletion(data);
+    } catch {
+      // sin avance no se bloquea la evaluación
+    }
+  }, [categoryId, groupId]);
+  useEffect(() => { loadCompletion(); }, [loadCompletion]);
+
+  const [evaluation, setEvaluation] = useState<PhysicalTestEvaluation | null>(null);
+  const [samples, setSamples] = useState<Record<string, number[]>>({});
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const applyEvaluation = (data: PhysicalTestEvaluation) => {
+    setEvaluation(data);
+    const next: Record<string, string> = {};
+    data.groups.forEach((g) => g.metrics.forEach((m) => { next[m.exercise_id] = m.value !== null ? String(m.value) : ""; }));
+    setValues(next);
+  };
+
+  useEffect(() => {
+    if (!playerId) { setEvaluation(null); return; }
+    let cancelled = false;
+    setLoading(true);
+    Promise.all([
+      api.get<PhysicalTestEvaluation>(`/physical-tests/${playerId}/`, { params: { methodology: METHODOLOGY } }),
+      api.get<{ samples: Record<string, number[]> }>(`/physical-tests/${playerId}/norms/`, { params: { methodology: METHODOLOGY } }),
+    ])
+      .then(([evalRes, normsRes]) => {
+        if (cancelled) return;
+        applyEvaluation(evalRes.data);
+        setSamples(normsRes.data.samples);
+      })
+      .catch(() => { if (!cancelled) toast({ title: "No se pudo cargar la evaluación", variant: "destructive" }); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [playerId]);
+
+  // Valores mostrados: los del servidor si el campo no cambió; si cambió, la
+  // vista previa en vivo con la misma fórmula (lib/physicalScore.ts).
+  const view = useMemo(() => {
+    if (!evaluation) return null;
+    let anyDirty = false;
+    const groups = evaluation.groups.map((g) => {
+      let groupDirty = false;
+      const metrics = g.metrics.map((m) => {
+        const raw = values[m.exercise_id] ?? "";
+        const num = raw === "" || Number.isNaN(Number(raw)) ? null : Number(raw);
+        if (num === m.value) return { ...m };
+        groupDirty = true;
+        const live = num === null ? null : physicalTScore(num, [...(samples[m.exercise_id] ?? []), num], m.higher_is_better);
+        return { ...m, t_score: live?.t_score ?? null, percentage: live?.percentage ?? null };
+      });
+      if (!groupDirty) return { ...g, metrics };
+      anyDirty = true;
+      const score = physicalGroupScore(metrics);
+      return { ...g, metrics, score, level: physicalLevel(score) };
+    });
+    const overall = anyDirty
+      ? (() => { const pct = physicalOverall(groups.map((g) => g.score)); return { percentage: pct, level: physicalLevel(pct) }; })()
+      : evaluation.overall;
+    return { groups, overall, dirty: anyDirty };
+  }, [evaluation, values, samples]);
+
+  const saveEvaluation = async () => {
+    if (!playerId || !evaluation) return;
+    setSaving(true);
+    try {
+      const entries = evaluation.groups.flatMap((g) => g.metrics.map((m) => ({
+        exercise_id: m.exercise_id,
+        value: values[m.exercise_id] ? Number(values[m.exercise_id]) : null,
+      })));
+      const { data } = await api.put<PhysicalTestEvaluation>(`/physical-tests/${playerId}/`, { methodology: METHODOLOGY, entries });
+      applyEvaluation(data);
+      loadCompletion();
+      onSaved();
+      toast({ title: "Evaluación guardada" });
+    } catch {
+      toast({ title: "No se pudo guardar la evaluación", variant: "destructive" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const hasGroups = (selectedCategory?.groups.length ?? 0) > 0;
+
+  return (
+    <div className="space-y-4">
+      <div className={`glass-card p-4 grid grid-cols-1 gap-3 ${hasGroups ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
+        <div>
+          <label className="text-xs font-medium text-foreground mb-1 block">Deportista</label>
+          <Select value={playerId} onValueChange={onPlayerChange} disabled={playersLoading || roster.length === 0}>
+            <SelectTrigger>
+              <SelectValue
+                placeholder={playersLoading ? "Cargando deportistas..." : roster.length === 0 ? "Sin deportistas confirmados" : "Selecciona un deportista"}
+              />
+            </SelectTrigger>
+            <SelectContent>
+              {roster.map((p) => {
+                const filled = completion.players[p.id] ?? 0;
+                return (
+                  <SelectItem key={p.id} value={p.id}>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span>{playerLabel(p)}</span>
+                      {completion.total > 0 && filled === completion.total && <CheckCircle2 className="w-3.5 h-3.5 text-primary" />}
+                      {completion.total > 0 && filled > 0 && filled < completion.total && (
+                        <span className="text-[10px] text-[hsl(var(--kpi-amber))] font-medium">{filled}/{completion.total}</span>
+                      )}
+                    </span>
+                  </SelectItem>
+                );
+              })}
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
+          <label className="text-xs font-medium text-foreground mb-1 block">Categoría / edad (baremo)</label>
+          <Select value={categoryId} onValueChange={onCategoryChange} disabled={categories.length === 0}>
+            <SelectTrigger><SelectValue placeholder="Selecciona una categoría" /></SelectTrigger>
+            <SelectContent>
+              {categories.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+        {hasGroups && (
+          <div>
+            <label className="text-xs font-medium text-foreground mb-1 block">Grupo</label>
+            <Select value={groupId || ALL} onValueChange={(v) => onGroupChange(v === ALL ? "" : v)}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>Todos los grupos</SelectItem>
+                {selectedCategory?.groups.map((g) => <SelectItem key={g.id} value={g.id}>{g.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+      </div>
+
+      {!playerId ? (
+        <div className="glass-card p-8 text-center text-sm text-muted-foreground">
+          {playersLoading ? "Cargando deportistas..." : "No hay deportistas confirmados en esta categoría/grupo."}
+        </div>
+      ) : loading || !view ? (
+        <div className="glass-card p-8 text-center text-sm text-muted-foreground">Cargando evaluación...</div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="lg:col-span-2 space-y-4">
+            {view.groups.map((g) => {
+              const Icon = GROUP_ICONS[g.name] ?? Activity;
+              return (
+                <div key={g.name} className="glass-card p-4">
+                  <div className="flex items-center justify-between gap-2 mb-3">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Icon className="w-4 h-4 text-primary flex-shrink-0" />
+                      <h3 className="font-display font-semibold text-foreground">{g.name}</h3>
+                      <span className="text-[11px] text-muted-foreground">Ponderación {g.weight}%</span>
+                    </div>
+                    <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full flex-shrink-0 ${LEVEL_BADGE[g.level]}`}>
+                      {g.score}% · {LEVEL_LABEL[g.level]}
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {g.metrics.map((m) => {
+                      const raw = values[m.exercise_id] ?? "";
+                      return (
+                        <div key={m.exercise_id} className="grid grid-cols-[1fr_110px_70px] sm:grid-cols-[1fr_130px_80px_80px] items-center gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm text-foreground truncate">{m.name}</p>
+                            <p className="text-[11px] text-muted-foreground">
+                              Peso {m.weight} % · {m.higher_is_better ? "mayor es mejor" : "menor es mejor"}
+                            </p>
+                          </div>
+                          <div className="relative">
+                            <Input
+                              type="number"
+                              step="0.01"
+                              inputMode="decimal"
+                              placeholder={m.unit}
+                              className={raw ? "pr-10" : ""}
+                              value={raw}
+                              onChange={(e) => setValues((v) => ({ ...v, [m.exercise_id]: e.target.value }))}
+                            />
+                            {raw && (
+                              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] text-muted-foreground pointer-events-none">
+                                {m.unit}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-xs text-muted-foreground text-right">
+                            {m.t_score !== null ? `T ${m.t_score}` : "T —"}
+                            <span className="sm:hidden block font-semibold text-foreground">
+                              {m.percentage !== null ? `${m.percentage}%` : "—"}
+                            </span>
+                          </span>
+                          <span className="hidden sm:block text-xs font-semibold text-foreground text-right">
+                            {m.percentage !== null ? `${m.percentage}%` : "—"}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+            <p className="text-[11px] text-muted-foreground">
+              Fórmula: T = 50 + 10 × (valor − media) / DE de los valores registrados en la categoría del deportista
+              (invertida en pruebas donde menor es mejor). El % es el percentil de ese T en la curva normal; se calcula
+              cuando la categoría tiene al menos 2 registros en la prueba. Cada pilar es el promedio ponderado de sus
+              pruebas y el resultado general el promedio de los pilares.
+            </p>
+          </div>
+
+          <div className="glass-card p-4 space-y-3 h-fit lg:sticky lg:top-5">
+            <p className="text-xs text-muted-foreground">Resultado general</p>
+            <div className="flex items-end gap-2">
+              <span className="text-4xl font-display font-bold text-foreground">{view.overall.percentage} %</span>
+              <LevelBadge level={view.overall.level} className="mb-1" />
+            </div>
+            <p className="text-[11px] text-muted-foreground">{LEVEL_LEGEND}</p>
+            <PillarRadar data={view.groups.map((g) => ({ attr: g.name, value: g.score }))} />
+            {view.dirty && (
+              <p className="text-[11px] text-[hsl(var(--kpi-amber))]">Vista previa: guarda para registrar los cambios.</p>
+            )}
+            <Button className="w-full gap-2" disabled={saving} onClick={saveEvaluation}>
+              <Save className="w-4 h-4" />{saving ? "Guardando..." : "Guardar evaluación"}
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Pestaña "Individual"
+// ---------------------------------------------------------------------------
+
+const IndividualTab = ({
+  players, playersLoading, playerId, onPlayerChange, refreshKey, onEdit,
+}: {
+  players: PlayerOption[];
+  playersLoading: boolean;
+  playerId: string;
+  onPlayerChange: (id: string) => void;
+  refreshKey: number;
+  onEdit: (player: PlayerOption) => void;
+}) => {
+  const [evaluation, setEvaluation] = useState<PhysicalTestEvaluation | null>(null);
+  const [loading, setLoading] = useState(false);
+  const player = players.find((p) => p.id === playerId) ?? null;
+
+  useEffect(() => {
+    if (!playerId) { setEvaluation(null); return; }
+    let cancelled = false;
+    setLoading(true);
+    api.get<PhysicalTestEvaluation>(`/physical-tests/${playerId}/`, { params: { methodology: METHODOLOGY } })
+      .then(({ data }) => { if (!cancelled) setEvaluation(data); })
+      .catch(() => { if (!cancelled) toast({ title: "No se pudo cargar la evaluación", variant: "destructive" }); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [playerId, refreshKey]);
+
+  const recorded = evaluation?.groups.flatMap((g) => g.metrics).filter((m) => m.value !== null) ?? [];
+  const totalMetrics = evaluation?.groups.reduce((a, g) => a + g.metrics.length, 0) ?? 0;
+
+  return (
+    <div className="space-y-4">
+      <div className="glass-card p-4 max-w-sm">
+        <label className="text-xs font-medium text-foreground mb-1 block">Deportista</label>
+        <Select value={playerId} onValueChange={onPlayerChange} disabled={playersLoading || players.length === 0}>
+          <SelectTrigger>
+            <SelectValue placeholder={playersLoading ? "Cargando deportistas..." : "Selecciona un deportista"} />
+          </SelectTrigger>
+          <SelectContent>
+            {players.map((p) => <SelectItem key={p.id} value={p.id}>{playerLabel(p)}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </div>
+
+      {!playerId ? (
+        <div className="glass-card p-8 text-center text-sm text-muted-foreground">Selecciona un deportista para ver su evaluación física.</div>
+      ) : loading || !evaluation ? (
+        <div className="glass-card p-8 text-center text-sm text-muted-foreground">Cargando evaluación...</div>
+      ) : recorded.length === 0 ? (
+        <div className="glass-card p-8 text-center text-sm text-muted-foreground">Este deportista aún no tiene evaluaciones físicas.</div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="glass-card p-4 space-y-3 h-fit">
+            <div>
+              <p className="font-display font-semibold text-foreground">{evaluation.player.full_name}</p>
+              <p className="text-xs text-muted-foreground">
+                {player?.category?.name ?? "Sin categoría"}{player?.group ? ` · ${player.group.name}` : ""} · {recorded.length}/{totalMetrics} pruebas
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-muted-foreground">Resultado general</p>
+              <div className="flex items-end gap-2">
+                <span className="text-4xl font-display font-bold text-foreground">{evaluation.overall.percentage} %</span>
+                <LevelBadge level={evaluation.overall.level} className="mb-1" />
+              </div>
+              <p className="text-[11px] text-muted-foreground mt-1">{LEVEL_LEGEND}</p>
+            </div>
+            <PillarRadar data={evaluation.radar.map((r) => ({ attr: r.group, value: r.value }))} />
+            {player && (
+              <Button variant="outline" className="w-full gap-2" onClick={() => onEdit(player)}>
+                <Pencil className="w-4 h-4" />Editar en Evaluar
+              </Button>
+            )}
+          </div>
+
+          <div className="lg:col-span-2 space-y-4">
+            {evaluation.groups.map((g) => {
+              const Icon = GROUP_ICONS[g.name] ?? Activity;
+              return (
+                <div key={g.name} className="glass-card p-4">
+                  <div className="flex items-center justify-between gap-2 mb-3">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Icon className="w-4 h-4 text-primary flex-shrink-0" />
+                      <h3 className="font-display font-semibold text-foreground">{g.name}</h3>
+                      <span className="text-[11px] text-muted-foreground">Ponderación {g.weight}%</span>
+                    </div>
+                    <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full flex-shrink-0 ${LEVEL_BADGE[g.level]}`}>
+                      {g.score}% · {LEVEL_LABEL[g.level]}
+                    </span>
+                  </div>
+                  <div className="space-y-3">
+                    {g.metrics.map((m) => (
+                      <div key={m.exercise_id} className="space-y-1">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-sm text-foreground truncate">{m.name}</p>
+                            <p className="text-[11px] text-muted-foreground">
+                              {m.value !== null ? `${m.value} ${m.unit}` : "Sin registro"} · Peso {m.weight} %
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-3 flex-shrink-0 text-right">
+                            <span className="text-xs text-muted-foreground w-14">{m.t_score !== null ? `T ${m.t_score}` : "T —"}</span>
+                            <span className="text-xs font-semibold text-foreground w-12">{m.percentage !== null ? `${m.percentage}%` : "—"}</span>
+                          </div>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                          <div className="h-full rounded-full bg-primary" style={{ width: `${m.percentage ?? 0}%` }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+            <p className="text-[11px] text-muted-foreground">
+              Se muestra el registro vigente de cada prueba: al registrar un valor nuevo reemplaza al anterior, y el T score
+              se recalcula frente a la categoría actual del deportista.
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Pestaña "Grupal"
+// ---------------------------------------------------------------------------
+
+const GrupalTab = ({
+  categories, refreshKey, onOpenPlayer,
+}: {
+  categories: CategoryOption[];
+  refreshKey: number;
+  onOpenPlayer: (playerId: string) => void;
+}) => {
+  const [categoryId, setCategoryId] = useState(ALL);
+  const [summary, setSummary] = useState<PhysicalSummary | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    api.get<PhysicalSummary>("/physical-tests/summary/", {
+      params: { methodology: METHODOLOGY, category_id: categoryId === ALL ? undefined : categoryId },
+    })
+      .then(({ data }) => { if (!cancelled) setSummary(data); })
+      .catch(() => { if (!cancelled) toast({ title: "No se pudieron cargar las evaluaciones", variant: "destructive" }); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [categoryId, refreshKey]);
+
+  const rows = summary?.evaluations ?? [];
+  const pillarNames = summary?.groups ?? [];
+  const average = rows.length ? Math.round((rows.reduce((a, r) => a + r.overall.percentage, 0) / rows.length) * 10) / 10 : 0;
+  const kpis = [
+    { label: "Evaluados", value: String(rows.length) },
+    { label: "Promedio general", value: `${average}%` },
+    { label: "Nivel alto", value: String(rows.filter((r) => r.overall.level === "alto").length) },
+    { label: "Nivel bajo", value: String(rows.filter((r) => r.overall.level === "bajo").length) },
+  ];
+  const radarData = pillarNames.map((name) => {
+    const scores = rows.map((r) => r.groups.find((g) => g.name === name)?.score ?? 0);
+    return { attr: name, value: scores.length ? Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 10) / 10 : 0 };
+  });
+  const ranking = rows.slice(0, 15).map((r) => ({ name: r.player.full_name, value: r.overall.percentage }));
+
+  return (
+    <div className="space-y-4">
+      <div className="glass-card p-4 max-w-sm">
+        <label className="text-xs font-medium text-foreground mb-1 block">Categoría</label>
+        <Select value={categoryId} onValueChange={setCategoryId}>
+          <SelectTrigger><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>Todas las categorías</SelectItem>
+            {categories.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {kpis.map((k) => (
+          <div key={k.label} className="glass-card p-4">
+            <p className="text-xs text-muted-foreground">{k.label}</p>
+            <p className="text-2xl font-display font-bold text-foreground">{loading ? "—" : k.value}</p>
+          </div>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="glass-card p-4">
+          <h3 className="font-display font-semibold text-foreground mb-2">Triángulo promedio del grupo</h3>
+          {rows.length === 0 ? (
+            <p className="text-sm text-muted-foreground py-16 text-center">{loading ? "Cargando..." : "Aún no hay evaluaciones."}</p>
+          ) : (
+            <PillarRadar data={radarData} height={260} />
+          )}
+        </div>
+        <div className="glass-card p-4">
+          <h3 className="font-display font-semibold text-foreground mb-2">Ranking físico</h3>
+          {rows.length === 0 ? (
+            <p className="text-sm text-muted-foreground py-16 text-center">{loading ? "Cargando..." : "Aún no hay evaluaciones."}</p>
+          ) : (
+            <ResponsiveContainer width="100%" height={Math.max(260, ranking.length * 30)}>
+              <BarChart data={ranking} layout="vertical" margin={{ left: 0, right: 16 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" horizontal={false} />
+                <XAxis type="number" domain={[0, 100]} tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }} />
+                <YAxis
+                  type="category"
+                  dataKey="name"
+                  width={120}
+                  tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
+                  tickFormatter={(v: string) => (v.length > 18 ? `${v.slice(0, 17)}…` : v)}
+                />
+                <Tooltip contentStyle={TOOLTIP_STYLE} cursor={{ fill: "hsl(var(--muted) / 0.4)" }} formatter={(v: number) => [`${v}%`, "General"]} />
+                <Bar dataKey="value" fill="hsl(var(--primary))" radius={[0, 4, 4, 0]} barSize={16} />
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+      </div>
+
+      <div className="glass-card p-4 overflow-x-auto">
+        <h3 className="font-display font-semibold text-foreground mb-3">Evaluaciones registradas</h3>
+        {rows.length === 0 ? (
+          <p className="text-sm text-muted-foreground py-6 text-center">{loading ? "Cargando..." : "Aún no hay evaluaciones."}</p>
+        ) : (
+          <table className="w-full text-sm min-w-[640px]">
+            <thead>
+              <tr className="text-left text-xs text-muted-foreground border-b border-border">
+                <th className="py-2 pr-3 font-medium">Deportista</th>
+                <th className="py-2 pr-3 font-medium">Categoría</th>
+                {pillarNames.map((n) => <th key={n} className="py-2 pr-3 font-medium text-right">{n}</th>)}
+                <th className="py-2 pr-3 font-medium text-right">General</th>
+                <th className="py-2 pr-3 font-medium">Nivel</th>
+                <th className="py-2 pr-3 font-medium text-right">Pruebas</th>
+                <th className="py-2 font-medium text-right">Actualizado</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr
+                  key={r.player.id}
+                  className="border-b border-border/50 last:border-0 hover:bg-muted/30 cursor-pointer"
+                  onClick={() => onOpenPlayer(r.player.id)}
+                >
+                  <td className="py-2 pr-3 text-foreground">{r.player.full_name}</td>
+                  <td className="py-2 pr-3 text-muted-foreground">
+                    {r.player.category?.name ?? "—"}{r.player.group ? ` · ${r.player.group.name}` : ""}
+                  </td>
+                  {pillarNames.map((n) => (
+                    <td key={n} className="py-2 pr-3 text-right text-muted-foreground">
+                      {r.groups.find((g) => g.name === n)?.score ?? 0}%
+                    </td>
+                  ))}
+                  <td className="py-2 pr-3 text-right font-semibold text-foreground">{r.overall.percentage}%</td>
+                  <td className="py-2 pr-3"><LevelBadge level={r.overall.level} /></td>
+                  <td className="py-2 pr-3 text-right text-muted-foreground">{r.filled}/{summary?.total_metrics ?? 0}</td>
+                  <td className="py-2 text-right text-muted-foreground whitespace-nowrap">{formatDate(r.last_recorded_at)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Pantalla "Metodología Física"
+// ---------------------------------------------------------------------------
+
+export const PhysicalMethodology = () => {
+  const navigate = useNavigate();
+  const [tab, setTab] = useState("evaluar");
+  const [categories, setCategories] = useState<CategoryOption[]>([]);
+  const [players, setPlayers] = useState<PlayerOption[]>([]);
+  const [playersLoading, setPlayersLoading] = useState(true);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  const [evalCategoryId, setEvalCategoryId] = useState("");
+  const [evalGroupId, setEvalGroupId] = useState("");
+  const [evalPlayerId, setEvalPlayerId] = useState("");
+  const [individualPlayerId, setIndividualPlayerId] = useState("");
+
+  useEffect(() => {
+    api.get<CategoryOption[]>("/categories/")
+      .then(({ data }) => {
+        setCategories(data);
+        setEvalCategoryId((current) => current || data[0]?.id || "");
+      })
+      .catch(() => toast({ title: "No se pudieron cargar las categorías", variant: "destructive" }));
+    fetchConfirmedPlayers()
+      .then(setPlayers)
+      .catch(() => toast({ title: "No se pudieron cargar los deportistas", variant: "destructive" }))
+      .finally(() => setPlayersLoading(false));
+  }, []);
+
+  const changeEvalCategory = useCallback((id: string) => {
+    setEvalCategoryId(id);
+    setEvalGroupId("");
+  }, []);
+
+  const editInEvaluar = (player: PlayerOption) => {
+    if (player.category) setEvalCategoryId(player.category.id);
+    setEvalGroupId("");
+    setEvalPlayerId(player.id);
+    setTab("evaluar");
+  };
+
+  const openIndividual = (playerId: string) => {
+    setIndividualPlayerId(playerId);
+    setTab("individual");
+  };
+
+  return (
+    <DashboardLayout>
+      <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-[1400px]">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          <Button variant="ghost" size="sm" className="w-fit gap-1.5" onClick={() => navigate("/coaches")}>
+            <ArrowLeft className="w-4 h-4" />Metodologías
+          </Button>
+          <div>
+            <h1 className="text-2xl font-display font-bold text-foreground">Metodología Física</h1>
+            <p className="text-sm text-muted-foreground">Pruebas con T Score según categoría · Fuerza, Velocidad y Resistencia</p>
+          </div>
+        </div>
+
+        <Tabs value={tab} onValueChange={setTab}>
+          <TabsList className="overflow-x-auto max-w-full">
+            <TabsTrigger value="evaluar">Evaluar</TabsTrigger>
+            <TabsTrigger value="individual" className="gap-1.5"><User className="w-3.5 h-3.5" />Individual</TabsTrigger>
+            <TabsTrigger value="grupal" className="gap-1.5"><Users className="w-3.5 h-3.5" />Grupal</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="evaluar" forceMount className="space-y-4 data-[state=inactive]:hidden">
+            <EvaluarTab
+              categories={categories}
+              players={players}
+              playersLoading={playersLoading}
+              categoryId={evalCategoryId}
+              onCategoryChange={changeEvalCategory}
+              groupId={evalGroupId}
+              onGroupChange={setEvalGroupId}
+              playerId={evalPlayerId}
+              onPlayerChange={setEvalPlayerId}
+              onSaved={() => setRefreshKey((k) => k + 1)}
+            />
+          </TabsContent>
+
+          <TabsContent value="individual" className="space-y-4">
+            <IndividualTab
+              players={players}
+              playersLoading={playersLoading}
+              playerId={individualPlayerId}
+              onPlayerChange={setIndividualPlayerId}
+              refreshKey={refreshKey}
+              onEdit={editInEvaluar}
+            />
+          </TabsContent>
+
+          <TabsContent value="grupal" className="space-y-4">
+            <GrupalTab categories={categories} refreshKey={refreshKey} onOpenPlayer={openIndividual} />
+          </TabsContent>
+        </Tabs>
+      </div>
+    </DashboardLayout>
+  );
+};
+
+export default PhysicalMethodology;
