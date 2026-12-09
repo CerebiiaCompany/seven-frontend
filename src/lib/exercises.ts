@@ -6,6 +6,7 @@ export interface ApiExercise {
   duration_minutes: number;
   players: string;
   description: string;
+  created_at?: string;
 }
 
 // Las 4 áreas de metodología del club — deben coincidir con `Exercise.Category` en el backend.

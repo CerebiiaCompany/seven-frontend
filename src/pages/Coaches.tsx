@@ -20,6 +20,7 @@ import { toast as notify } from "sonner";
 import { UserAvatar } from "@/components/UserAvatar";
 import { AssignMethodologyStaffDialog } from "@/components/AssignMethodologyStaffDialog";
 import { ProfessionalCardViewer } from "@/components/ProfessionalCardViewer";
+import { ExerciseDetailDialog } from "@/components/ExerciseDetailDialog";
 import { useAuth } from "@/contexts/AuthContext";
 import {
   ApiExercise, EXERCISE_CATEGORIES, INTENSITIES, categoryLabel, intensityLabel, intensityColor,
@@ -91,6 +92,8 @@ const Coaches = () => {
   const [cardViewerId, setCardViewerId] = useState<string | null>(null);
   const cardViewerOwner = staff.find((s) => s.id === cardViewerId) ?? null;
   const [exercises, setExercises] = useState<ApiExercise[]>([]);
+  // Ejercicio abierto en el detalle ("Ver más info").
+  const [detailExercise, setDetailExercise] = useState<ApiExercise | null>(null);
   const [search, setSearch] = useState("");
   const [showNewMethodology, setShowNewMethodology] = useState(false);
   const [showNewExercise, setShowNewExercise] = useState(false);
@@ -432,17 +435,25 @@ const Coaches = () => {
                 .filter((e) => e.name.toLowerCase().includes(search.toLowerCase()))
                 .map((e, i) => (
                 <motion.div key={e.id} initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} transition={{ delay: i * 0.03 }}
-                  className="glass-card p-4 hover:shadow-md transition-shadow cursor-pointer">
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Ver más info de ${e.name}`}
+                  onClick={() => setDetailExercise(e)}
+                  onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); setDetailExercise(e); } }}
+                  className="glass-card p-4 h-full flex flex-col hover:shadow-md transition-shadow cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                   <div className="flex items-center justify-between mb-2">
                     <Badge variant="secondary" className="text-[10px]">{categoryLabel(e.category)}</Badge>
                     <span className={`text-[10px] font-semibold ${intensityColor(e.intensity)}`}>{intensityLabel(e.intensity)}</span>
                   </div>
-                  <h4 className="font-semibold text-sm text-foreground mb-1">{e.name}</h4>
+                  <h4 className="font-semibold text-sm text-foreground mb-1 group-hover:text-primary transition-colors">{e.name}</h4>
                   <p className="text-[11px] text-muted-foreground mb-3 line-clamp-2">{e.description}</p>
                   <div className="flex gap-3 text-[10px] text-muted-foreground">
                     <span className="flex items-center gap-1"><Clock className="w-3 h-3" />{e.duration_minutes} min</span>
                     <span className="flex items-center gap-1"><Users className="w-3 h-3" />{e.players}</span>
                   </div>
+                  <span className="mt-auto pt-3 flex items-center gap-0.5 text-[11px] font-medium text-primary">
+                    Ver más info<ChevronRight className="w-3 h-3 transition-transform group-hover:translate-x-0.5" />
+                  </span>
                 </motion.div>
               ))}
             </div>
@@ -651,6 +662,12 @@ const Coaches = () => {
           )}
         </DialogContent>
       </Dialog>
+
+      <ExerciseDetailDialog
+        exercise={detailExercise}
+        onOpenChange={(open) => { if (!open) setDetailExercise(null); }}
+        onGoToMethodology={(category) => { setDetailExercise(null); navigate(`/coaches/methodologies/${category}`); }}
+      />
 
       <ProfessionalCardViewer
         open={cardViewerOwner !== null}
