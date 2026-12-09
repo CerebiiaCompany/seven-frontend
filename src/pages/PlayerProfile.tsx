@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { UserAvatar } from "@/components/UserAvatar";
+import { PlayerStandingBadge } from "@/components/PlayerStandingBadge";
 import { toast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
 import { PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor, canViewPsychologicalResults } from "@/lib/exercises";
@@ -285,7 +286,11 @@ const PlayerProfile = () => {
             <div className="flex-1 min-w-0 w-full">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-1 min-w-0">
                 <h1 className="text-xl sm:text-2xl font-display font-bold text-foreground break-words [overflow-wrap:anywhere] min-w-0">{player.name}</h1>
-                {statusBadge && <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>}
+                {real?.status === "confirmed" ? (
+                  <PlayerStandingBadge standing={real.standing === "inactive" ? "inactive" : "active"} reason={real.standingReason} />
+                ) : (
+                  statusBadge && <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>
+                )}
               </div>
               <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-sm text-muted-foreground mt-2 min-w-0">
                 <span className="flex items-center gap-1"><Calendar className="w-3.5 h-3.5 shrink-0" /> {player.age} años</span>

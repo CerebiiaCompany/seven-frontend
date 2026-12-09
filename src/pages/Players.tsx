@@ -4,10 +4,10 @@ import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Search, Filter, ChevronRight, RefreshCw } from "lucide-react";
 import { motion } from "framer-motion";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { UserAvatar } from "@/components/UserAvatar";
+import { PlayerStandingBadge, type PlayerStanding } from "@/components/PlayerStandingBadge";
 import api from "@/lib/api";
 import { mapApiDetails } from "@/lib/playerDetails";
 
@@ -43,6 +43,9 @@ export interface Player {
   guardian?: string;
   city?: string;
   photo?: string | null;
+  // Paz y salvo (solo confirmados): "inactive" = en mora (mensualidades vencidas).
+  standing?: PlayerStanding | null;
+  standingReason?: string;
   positionHistory?: PositionEntry[];
   // Ficha completa de inscripción: solo viene de `fetchPlayer` (detalle) y
   // nunca se guarda en la caché local, porque incluye datos sensibles.
@@ -90,6 +93,14 @@ export interface PlayerDetails {
   createdAt: string;
 }
 
+/** Paz y salvo calculado en el backend (`PlayerPaymentStatusService.paz_y_salvo`); solo confirmados. */
+export interface ApiPaymentStanding {
+  paz_y_salvo: boolean;
+  payment_state: "al_dia" | "pendiente" | "atrasado";
+  reason: string;
+  overdue_periods: string[];
+}
+
 export interface ApiPlayer {
   id: string;
   slug: string;
@@ -106,6 +117,7 @@ export interface ApiPlayer {
   group: { id: string; name: string } | null;
   position: string;
   created_at: string;
+  payment_standing?: ApiPaymentStanding | null;
   // Campos presentes en el detalle (`/players/{id}/`); opcionales para no
   // depender de ellos en el listado.
   sex?: string;
@@ -190,7 +202,12 @@ const mapApiPlayer = (r: ApiPlayer): Player => ({
   photo: r.photo,
   guardian: r.guardian_name,
   city: r.city,
+  standing: r.payment_standing ? (r.payment_standing.paz_y_salvo ? "active" : "inactive") : null,
+  standingReason: r.payment_standing?.reason || undefined,
 });
+
+/** Activo salvo que el backend indique mora (mismo criterio que RegistrationsPanel). */
+export const isInactivePlayer = (p: Pick<Player, "standing">) => p.standing === "inactive";
 
 // Trae un deportista puntual desde el backend (no depende de haber pasado
 // antes por el listado): así /players/:slug (o un UUID antiguo) funciona también en un refresh
@@ -204,11 +221,19 @@ export const fetchPlayer = async (idOrSlug: string): Promise<Player> => {
 
 const ALL_CATEGORIES = "Todas";
 
+type StandingFilter = "all" | "active" | "inactive";
+const STANDING_FILTERS: { value: StandingFilter; label: string }[] = [
+  { value: "all", label: "Todos" },
+  { value: "active", label: "Activos" },
+  { value: "inactive", label: "Inactivos" },
+];
+
 const Players = () => {
   const [players, setPlayers] = useState<Player[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState(ALL_CATEGORIES);
+  const [standingFilter, setStandingFilter] = useState<StandingFilter>("all");
   const [loading, setLoading] = useState(true);
   const [denied, setDenied] = useState(false);
   const navigate = useNavigate();
@@ -251,9 +276,16 @@ const Players = () => {
   // El buscador solo refina en el cliente sobre el subconjunto ya filtrado
   // por el backend (confirmados + categoría), nunca sobre el listado completo.
   const filtered = useMemo(
-    () => players.filter((p) => p.name.toLowerCase().includes(search.toLowerCase())),
-    [players, search]
+    () =>
+      players.filter(
+        (p) =>
+          p.name.toLowerCase().includes(search.toLowerCase()) &&
+          (standingFilter === "all" || (standingFilter === "inactive") === isInactivePlayer(p))
+      ),
+    [players, search, standingFilter]
   );
+  const inactiveCount = useMemo(() => players.filter(isInactivePlayer).length, [players]);
+  const activeCount = players.length - inactiveCount;
 
   if (denied) {
     return (
@@ -273,7 +305,9 @@ const Players = () => {
         <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-6">
           <div>
             <h1 className="text-2xl font-display font-bold text-foreground">Deportistas</h1>
-            <p className="text-sm text-muted-foreground mt-1">{players.length} deportistas confirmados</p>
+            <p className="text-sm text-muted-foreground mt-1">
+              {players.length} deportista{players.length === 1 ? "" : "s"} confirmado{players.length === 1 ? "" : "s"} · {activeCount} activo{activeCount === 1 ? "" : "s"} · {inactiveCount} inactivo{inactiveCount === 1 ? "" : "s"}
+            </p>
           </div>
           <Button variant="outline" className="gap-2" onClick={load} disabled={loading}>
             <RefreshCw className="w-4 h-4" /> Actualizar
@@ -308,6 +342,21 @@ const Players = () => {
               </button>
             ))}
           </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            {STANDING_FILTERS.map((f) => (
+              <button
+                key={f.value}
+                onClick={() => setStandingFilter(f.value)}
+                className={`text-xs px-3 py-1.5 rounded-full font-medium transition-colors ${
+                  standingFilter === f.value
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-secondary text-secondary-foreground hover:bg-muted"
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
         </motion.div>
 
         {/* Table */}
@@ -332,7 +381,7 @@ const Players = () => {
                 ) : filtered.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="text-center text-sm text-muted-foreground py-10">
-                      No hay deportistas confirmados{selectedCategory !== ALL_CATEGORIES ? ` en ${selectedCategory}` : ""}.
+                      No hay deportistas confirmados{standingFilter === "active" ? " activos" : standingFilter === "inactive" ? " inactivos" : ""}{selectedCategory !== ALL_CATEGORIES ? ` en ${selectedCategory}` : ""}.
                     </td>
                   </tr>
                 ) : (
@@ -364,7 +413,7 @@ const Players = () => {
                         {player.phone && <p className="text-xs">{player.phone}</p>}
                       </td>
                       <td className="px-5 py-3.5 text-center">
-                        <Badge>Confirmado</Badge>
+                        <PlayerStandingBadge standing={isInactivePlayer(player) ? "inactive" : "active"} reason={player.standingReason} />
                       </td>
                       <td className="px-5 py-3.5">
                         <div className="flex items-center justify-end">
