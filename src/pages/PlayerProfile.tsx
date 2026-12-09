@@ -2,7 +2,7 @@ import { useLocation, useParams, useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
-import { ArrowLeft, Calendar, MapPin, Award, TrendingUp, Video, Upload, Play, Trash2, History, ClipboardCheck } from "lucide-react";
+import { ArrowLeft, Calendar, MapPin, Award, TrendingUp, Video, Upload, Play, Trash2, History, ClipboardCheck, Ruler, Weight, Shirt } from "lucide-react";
 import { loadPlayers, fetchPlayer, playerProfilePath, type Player, type PositionEntry } from "./Players";
 import { motion } from "framer-motion";
 import {
@@ -140,6 +140,30 @@ const PlayerProfile = () => {
     : playerData;
   const statusBadge = STATUS_BADGE[real?.status ?? ""] ?? null;
 
+  // Datos físicos diligenciados en la inscripción (solo vienen en el detalle).
+  const physicalData = (() => {
+    const d = real?.details;
+    if (!d) return [];
+    const toNumber = (value: string | null) => {
+      if (value === null || value === "") return null;
+      const n = Number(value);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    };
+    const items: { key: string; icon: typeof Ruler; label: string }[] = [];
+    const height = toNumber(d.heightCm);
+    if (height !== null) {
+      items.push({ key: "height", icon: Ruler, label: `${(height / 100).toLocaleString("es-CO", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} m` });
+    }
+    const weight = toNumber(d.weightKg);
+    if (weight !== null) {
+      items.push({ key: "weight", icon: Weight, label: `${weight.toLocaleString("es-CO", { maximumFractionDigits: 1 })} kg` });
+    }
+    if (d.shirtSize) {
+      items.push({ key: "shirt", icon: Shirt, label: `Talla ${d.shirtSize}` });
+    }
+    return items;
+  })();
+
   const playerId = real?.id;
   const [attendance, setAttendance] = useState<AttendanceSummary | null>(null);
   const [attendanceState, setAttendanceState] = useState<"loading" | "ready" | "error">("loading");
@@ -267,6 +291,15 @@ const PlayerProfile = () => {
                   <Award className="w-3.5 h-3.5 shrink-0" /> {player.category}{player.group ? ` ${player.group}` : ""} — {player.position}
                 </span>
               </div>
+              {physicalData.length > 0 && (
+                <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-sm text-muted-foreground mt-1.5 min-w-0" aria-label="Datos físicos">
+                  {physicalData.map(({ key, icon: Icon, label }) => (
+                    <span key={key} className="flex items-center gap-1 min-w-0 break-words">
+                      <Icon className="w-3.5 h-3.5 shrink-0" /> {label}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
             <div className="text-center px-4 self-center sm:self-auto">
               <p className="text-4xl font-display font-bold text-primary">{player.rating}</p>
