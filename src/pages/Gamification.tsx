@@ -10,12 +10,58 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { Gamepad2, Dumbbell, Trash2, Plus, Clock, ImageOff } from "lucide-react";
+import { Gamepad2, Dumbbell, Trash2, Plus, Clock, CalendarDays } from "lucide-react";
 import { toast } from "sonner";
 import { type BoardListItem, boardPath, listBoards, deleteBoard } from "./Games";
 
 const formatDateTime = (iso: string) =>
   new Date(iso).toLocaleString("es-CO", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+
+const formatShortDate = (iso: string) => {
+  const d = new Date(iso);
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleDateString("es-CO", { day: "numeric", month: "short", ...(sameYear ? {} : { year: "numeric" }) });
+};
+
+const relativeFormatter = new Intl.RelativeTimeFormat("es", { numeric: "auto" });
+const formatRelative = (iso: string) => {
+  const diffSec = (new Date(iso).getTime() - Date.now()) / 1000;
+  const abs = Math.abs(diffSec);
+  if (abs < 60) return "hace un momento";
+  if (abs < 3600) return relativeFormatter.format(Math.round(diffSec / 60), "minute");
+  if (abs < 86400) return relativeFormatter.format(Math.round(diffSec / 3600), "hour");
+  if (abs < 86400 * 7) return relativeFormatter.format(Math.round(diffSec / 86400), "day");
+  return formatShortDate(iso);
+};
+
+/** Mini cancha SVG usada como miniatura cuando el tablero no tiene imagen. */
+const MiniPitch = ({ training = false }: { training?: boolean }) => (
+  <svg viewBox="0 0 56 56" className="h-full w-full" aria-hidden="true">
+    <rect x="0" y="0" width="56" height="56" className="fill-primary/10" />
+    <g fill="none" className="stroke-primary/50" strokeWidth="1.2">
+      <rect x="6" y="4" width="44" height="48" rx="2" />
+      <line x1="6" y1="28" x2="50" y2="28" />
+      <circle cx="28" cy="28" r="6" />
+      <rect x="18" y="4" width="20" height="8" />
+      <rect x="18" y="44" width="20" height="8" />
+    </g>
+    {training ? (
+      <g className="fill-primary">
+        <path d="M17 20 l4 -6 l4 6 z" opacity="0.9" />
+        <path d="M31 38 l4 -6 l4 6 z" opacity="0.9" />
+        <circle cx="28" cy="28" r="1.8" />
+      </g>
+    ) : (
+      <g className="fill-primary">
+        <circle cx="20" cy="18" r="2.2" />
+        <circle cx="36" cy="18" r="2.2" />
+        <circle cx="28" cy="24" r="2.2" />
+        <circle cx="20" cy="38" r="2.2" opacity="0.6" />
+        <circle cx="36" cy="38" r="2.2" opacity="0.6" />
+      </g>
+    )}
+  </svg>
+);
 
 /**
  * "Juegos" (pizarra táctica) y "Entrenamiento" comparten el mismo modelo y
@@ -90,7 +136,7 @@ const Gamification = () => {
         </Tabs>
 
         <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} key={mode}>
-          <div className="flex items-center justify-between mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <p className="text-sm text-muted-foreground">
               {boardsLoading
                 ? "Cargando..."
@@ -98,7 +144,7 @@ const Gamification = () => {
                   ? `${boards.length} sesión(es) guardada(s)`
                   : `${boards.length} juego(s) guardado(s)`}
             </p>
-            <Button className="gap-2" onClick={() => navigate(createPath)}>
+            <Button size="sm" className="gap-2 ml-auto" onClick={() => navigate(createPath)}>
               <Plus className="w-4 h-4" /> {createLabel}
             </Button>
           </div>
@@ -123,43 +169,92 @@ const Gamification = () => {
               </Button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-              {boards.map((board, i) => (
-                <motion.div
-                  key={board.id}
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: i * 0.03 }}
-                  className="glass-card overflow-hidden group"
-                >
-                  <div className="relative">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3">
+              {boards.map((board, i) => {
+                const hasThumb = !!board.thumbnail && !brokenThumbnails.has(board.id);
+                const cardTitle = [
+                  board.name,
+                  board.training_session
+                    ? `${board.training_session.title} · ${formatDateTime(board.training_session.scheduled_at)}`
+                    : null,
+                  `Creado: ${formatDateTime(board.created_at)}`,
+                  `Modificado: ${formatDateTime(board.updated_at)}`,
+                ].filter(Boolean).join("\n");
+                return (
+                  <motion.div
+                    key={board.id}
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ delay: i * 0.03 }}
+                    className="glass-card group relative flex items-start gap-3 p-3 transition-colors hover:border-primary/40 focus-within:border-primary/40"
+                  >
+                    {/* Botón que cubre toda la tarjeta: abre el tablero */}
                     <button
                       type="button"
                       onClick={() => navigate(boardPath(board))}
-                      className="block w-full aspect-[4/3] bg-muted/40 overflow-hidden"
-                    >
-                      {board.thumbnail && !brokenThumbnails.has(board.id) ? (
+                      className="absolute inset-0 z-0 rounded-[inherit] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                      aria-label={`Abrir ${board.name}`}
+                      title={cardTitle}
+                    />
+
+                    <div className="pointer-events-none relative h-14 w-14 flex-shrink-0 overflow-hidden rounded-lg border border-primary/20 bg-primary/10">
+                      {hasThumb ? (
                         <img
-                          src={board.thumbnail}
-                          alt={board.name}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                          src={board.thumbnail as string}
+                          alt=""
+                          loading="lazy"
+                          className="h-full w-full object-cover transition-transform group-hover:scale-105"
                           onError={() => setBrokenThumbnails((prev) => new Set(prev).add(board.id))}
                         />
                       ) : (
-                        <div className="w-full h-full flex items-center justify-center">
-                          <ImageOff className="w-8 h-8 text-muted-foreground/30" />
+                        <MiniPitch training={isTrainingMode} />
+                      )}
+                    </div>
+
+                    <div className="pointer-events-none relative min-w-0 flex-1 pr-7">
+                      <p className="truncate text-sm font-semibold text-foreground group-hover:text-primary transition-colors">
+                        {board.name}
+                      </p>
+                      {(board.category || board.group) && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          {board.category && (
+                            <Badge variant="secondary" className="px-1.5 py-0 text-[10px] leading-4">{board.category.name}</Badge>
+                          )}
+                          {board.group && (
+                            <Badge variant="secondary" className="px-1.5 py-0 text-[10px] leading-4">{board.group.name}</Badge>
+                          )}
                         </div>
                       )}
-                    </button>
+                      {board.training_session && (
+                        <p
+                          className="mt-1.5 flex items-center gap-1 truncate text-[11px] text-muted-foreground"
+                        >
+                          <CalendarDays className="h-3 w-3 flex-shrink-0 text-primary/70" />
+                          <span className="truncate">
+                            {board.training_session.title} · {formatShortDate(board.training_session.scheduled_at)}
+                          </span>
+                        </p>
+                      )}
+                      <p
+                        className="mt-1 flex items-center gap-1 truncate text-[10px] text-muted-foreground/80"
+                      >
+                        <Clock className="h-3 w-3 flex-shrink-0" />
+                        <span className="truncate">
+                          Editado {formatRelative(board.updated_at)} · Creado {formatShortDate(board.created_at)}
+                        </span>
+                      </p>
+                    </div>
+
                     <AlertDialog>
                       <AlertDialogTrigger asChild>
                         <Button
-                          variant="outline" size="icon"
-                          className="absolute top-1.5 right-1.5 h-7 w-7 bg-background/80 backdrop-blur-sm text-destructive hover:text-destructive"
+                          variant="ghost" size="icon"
+                          className="absolute right-1.5 top-1.5 z-10 h-7 w-7 text-muted-foreground/60 hover:bg-destructive/10 hover:text-destructive focus-visible:text-destructive"
                           onClick={(e) => e.stopPropagation()}
                           aria-label={`Eliminar ${board.name}`}
+                          title="Eliminar"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </AlertDialogTrigger>
                       <AlertDialogContent>
@@ -173,31 +268,9 @@ const Gamification = () => {
                         </AlertDialogFooter>
                       </AlertDialogContent>
                     </AlertDialog>
-                  </div>
-                  <div className="p-3">
-                    <button type="button" onClick={() => navigate(boardPath(board))} className="text-left w-full">
-                      <p className="text-sm font-semibold text-foreground truncate">{board.name}</p>
-                    </button>
-                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                      {board.category && <Badge variant="secondary" className="text-[10px]">{board.category.name}</Badge>}
-                      {board.group && <Badge variant="secondary" className="text-[10px]">{board.group.name}</Badge>}
-                    </div>
-                    <div className="mt-2 space-y-0.5">
-                      {board.training_session && (
-                        <p className="text-[10px] text-muted-foreground flex items-center gap-1 truncate">
-                          <Clock className="w-3 h-3 flex-shrink-0" /> {board.training_session.title} · {formatDateTime(board.training_session.scheduled_at)}
-                        </p>
-                      )}
-                      <p className="text-[10px] text-muted-foreground flex items-center gap-1">
-                        <Clock className="w-3 h-3" /> Creado: {formatDateTime(board.created_at)}
-                      </p>
-                      <p className="text-[10px] text-muted-foreground flex items-center gap-1">
-                        <Clock className="w-3 h-3" /> Modificado: {formatDateTime(board.updated_at)}
-                      </p>
-                    </div>
-                  </div>
-                </motion.div>
-              ))}
+                  </motion.div>
+                );
+              })}
             </div>
           )}
         </motion.div>
