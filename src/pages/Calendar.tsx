@@ -34,6 +34,10 @@ interface EventItem {
   type: string;
   title: string;
   time: string;
+  /** Fecha corta con mes propio del evento ("Dic 4"); no depende del mes visible. */
+  dateLabel: string;
+  /** Instante del evento (ms) para filtrar y ordenar "Próximos". */
+  timestamp: number;
   location: string;
   coach: string;
   category?: string;
@@ -115,6 +119,8 @@ const categoriesFromAssignments = (assignments: CoachCategoryAssignment[]): Cate
   return Array.from(byCategory.values());
 };
 
+const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
 const mapEvent = (r: ApiTrainingSession): EventItem => {
   const dt = parseISO(r.scheduled_at);
   return {
@@ -123,6 +129,8 @@ const mapEvent = (r: ApiTrainingSession): EventItem => {
     type: r.event_type,
     title: r.title,
     time: format(dt, "HH:mm"),
+    dateLabel: capitalize(format(dt, "MMM d", { locale: es })),
+    timestamp: dt.getTime(),
     location: r.location || "Sin ubicación",
     coach: r.coach_name || "Sin asignar",
     category: r.category || undefined,
@@ -151,6 +159,10 @@ interface BirthdayPlayer {
 interface BirthdayItem extends BirthdayPlayer {
   day: number;
   age: number;
+  /** Fecha corta de la ocurrencia mostrada ("Dic 11"); la edad corresponde a esta fecha. */
+  dateLabel: string;
+  /** Inicio del día de la ocurrencia en Bogotá (ms), para ordenar junto a los eventos. */
+  timestamp: number;
 }
 
 // Lee `YYYY-MM-DD` como fecha local (sin pasar por UTC) y descarta fechas imposibles.
@@ -176,18 +188,68 @@ const mapBirthdayPlayer = (r: ApiPlayerBirthday): BirthdayPlayer | null => {
   };
 };
 
-// Se calcula por mes visible; nunca se guarda. Un 29 de febrero cae el 28 en años no bisiestos.
+// El club opera en Bogotá (UTC-5 fijo, sin horario de verano).
+const CLUB_TIME_ZONE = "America/Bogota";
+const CLUB_UTC_OFFSET_HOURS = 5;
+// Ventana de la pestaña "Próximos": eventos y cumpleaños de los próximos N días.
+const UPCOMING_DAYS = 30;
+
+// Fecha de hoy (año, mes 0-11, día) en la zona del club, sin importar la zona del navegador.
+const clubToday = (now = new Date()) => {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: CLUB_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(now);
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+  return { year: get("year"), month: get("month") - 1, day: get("day") };
+};
+
+// Medianoche de Bogotá de una fecha de calendario, en ms.
+const clubDayStart = (year: number, month: number, day: number) =>
+  Date.UTC(year, month, day, CLUB_UTC_OFFSET_HOURS);
+
+const birthdayOn = (p: BirthdayPlayer, year: number, month: number, day: number): BirthdayItem => ({
+  ...p,
+  day,
+  age: year - p.birthYear,
+  dateLabel: capitalize(format(new Date(year, month, day), "MMM d", { locale: es })),
+  timestamp: clubDayStart(year, month, day),
+});
+
+// Un 29 de febrero cae el 28 en años no bisiestos.
+const birthdayDayIn = (p: BirthdayPlayer, year: number) =>
+  Math.min(p.birthDay, getDaysInMonth(new Date(year, p.birthMonth, 1)));
+
+// Se calcula por mes visible; nunca se guarda.
 const birthdaysInMonth = (players: BirthdayPlayer[], monthDate: Date): BirthdayItem[] => {
   const year = monthDate.getFullYear();
   const month = monthDate.getMonth();
-  const lastDay = getDaysInMonth(monthDate);
   return players
     .filter((p) => p.birthMonth === month && year > p.birthYear)
-    .map((p) => ({ ...p, day: Math.min(p.birthDay, lastDay), age: year - p.birthYear }))
+    .map((p) => birthdayOn(p, year, month, birthdayDayIn(p, year)))
     .sort((a, b) => a.day - b.day || a.name.localeCompare(b.name, "es"));
 };
 
-const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+// Próxima ocurrencia de cada cumpleaños (hoy cuenta; si ya pasó este año, la del
+// siguiente) que caiga dentro de la ventana de "Próximos". La edad es la de esa ocurrencia.
+const upcomingBirthdays = (players: BirthdayPlayer[], now: Date, days: number): BirthdayItem[] => {
+  const today = clubToday(now);
+  const todayStart = clubDayStart(today.year, today.month, today.day);
+  const windowEnd = todayStart + days * 24 * 60 * 60 * 1000;
+  const items: BirthdayItem[] = [];
+  for (const p of players) {
+    let year = today.year;
+    let start = clubDayStart(year, p.birthMonth, birthdayDayIn(p, year));
+    if (start < todayStart) {
+      year += 1;
+      start = clubDayStart(year, p.birthMonth, birthdayDayIn(p, year));
+    }
+    if (start >= windowEnd || year <= p.birthYear) continue;
+    items.push(birthdayOn(p, year, p.birthMonth, birthdayDayIn(p, year)));
+  }
+  return items;
+};
+
+type UpcomingItem = { kind: "birthday"; item: BirthdayItem } | { kind: "event"; item: EventItem };
 
 const emptyForm = { type: "training", title: "", date: "", time: "", venueId: "", categoryId: "", groupId: "" };
 
@@ -197,6 +259,11 @@ export default function CalendarPage() {
   const [monthDate, setMonthDate] = useState(() => startOfMonth(new Date()));
   const [events, setEvents] = useState<EventItem[]>([]);
   const [loading, setLoading] = useState(true);
+  // "Próximos" no depende del mes visible: lo sirve el backend (`?upcoming=true`, ahora del servidor).
+  const [upcomingEvents, setUpcomingEvents] = useState<EventItem[]>([]);
+  const [upcomingLoading, setUpcomingLoading] = useState(true);
+  // Reloj para que un evento que ya empezó salga de "Próximos" sin recargar.
+  const [now, setNow] = useState(() => new Date());
   const [denied, setDenied] = useState(false);
   // Fecha real de hoy (zona local). Se refresca a medianoche para que el resaltado no quede en el día anterior.
   const [today, setToday] = useState(() => new Date());
@@ -376,6 +443,30 @@ export default function CalendarPage() {
 
   useEffect(() => { load(); }, [load]);
 
+  const loadUpcoming = useCallback(async () => {
+    setUpcomingLoading(true);
+    try {
+      const { data } = await api.get<{ results: ApiTrainingSession[] }>("/training-sessions/", {
+        params: { upcoming: true, days: UPCOMING_DAYS, page_size: 100 },
+      });
+      setUpcomingEvents(data.results.map(mapEvent));
+    } catch (error) {
+      if (!(isAxiosError(error) && error.response?.status === 403)) {
+        toast.error("No se pudieron cargar los próximos eventos");
+      }
+    } finally {
+      setUpcomingLoading(false);
+    }
+  }, []);
+
+  // Se recarga también al cambiar de día para que la ventana de N días avance.
+  useEffect(() => { loadUpcoming(); }, [loadUpcoming, today]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   // Independiente de los eventos: si falla o el rol no tiene permiso, el calendario sigue igual.
   useEffect(() => {
     let cancelled = false;
@@ -405,6 +496,16 @@ export default function CalendarPage() {
 
   const birthdays = useMemo(() => birthdaysInMonth(birthdayPlayers, monthDate), [birthdayPlayers, monthDate]);
 
+  // Solo lo que aún no ocurre (eventos >= ahora; cumpleaños desde hoy), en orden cronológico.
+  const upcomingItems = useMemo<UpcomingItem[]>(() => {
+    const nowMs = now.getTime();
+    const items: UpcomingItem[] = [
+      ...upcomingBirthdays(birthdayPlayers, now, UPCOMING_DAYS).map((item) => ({ kind: "birthday" as const, item })),
+      ...upcomingEvents.filter((e) => e.timestamp >= nowMs).map((item) => ({ kind: "event" as const, item })),
+    ];
+    return items.sort((a, b) => a.item.timestamp - b.item.timestamp || a.item.id.localeCompare(b.item.id));
+  }, [birthdayPlayers, upcomingEvents, now]);
+
   const getEventForDay = (day: number) => events.filter((e) => e.day === day);
   const getBirthdaysForDay = (day: number) => birthdays.filter((b) => b.day === day);
 
@@ -412,6 +513,7 @@ export default function CalendarPage() {
     try {
       await api.delete(`/training-sessions/${event.id}/`);
       setEvents((prev) => prev.filter((e) => e.id !== event.id));
+      setUpcomingEvents((prev) => prev.filter((e) => e.id !== event.id));
       setSelected(null);
       toast.success(event.type === "match" ? "Partido cancelado: se avisó a los deportistas" : "Evento eliminado");
     } catch {
@@ -453,6 +555,7 @@ export default function CalendarPage() {
       if (isSameMonth(createdMonth, monthDate)) {
         setEvents((prev) => [...prev, created]);
       }
+      loadUpcoming();
       toast.success(
         "Evento creado",
         isMatch ? { description: "Se notificó a los deportistas de la categoría si fueron convocados o no." } : undefined,
@@ -771,53 +874,62 @@ export default function CalendarPage() {
           </TabsContent>
 
           <TabsContent value="upcoming">
-            {loading ? (
+            {upcomingLoading ? (
               <p className="text-sm text-muted-foreground text-center py-10">Cargando eventos...</p>
-            ) : events.length === 0 && birthdays.length === 0 ? (
-              <p className="text-sm text-muted-foreground text-center py-10">No hay eventos programados para {monthLabel}.</p>
+            ) : upcomingItems.length === 0 ? (
+              <Card className="p-8 sm:p-10 flex flex-col items-center text-center gap-3">
+                <div className="w-12 h-12 rounded-xl flex items-center justify-center bg-primary/10">
+                  <CalendarDays className="w-5 h-5 text-primary" />
+                </div>
+                <div>
+                  <h4 className="font-semibold">Sin eventos próximos</h4>
+                  <p className="text-sm text-muted-foreground mt-1">
+                    No hay entrenamientos, partidos ni cumpleaños en los próximos {UPCOMING_DAYS} días.
+                  </p>
+                </div>
+              </Card>
             ) : (
               <div className="space-y-3">
-                {birthdays.map((b) => (
-                  <Card key={`birthday-${b.id}`} className="p-4 hover:shadow-md transition-shadow">
+                {upcomingItems.map(({ kind, item }) => kind === "birthday" ? (
+                  <Card key={`birthday-${item.id}`} className="p-4 hover:shadow-md transition-shadow">
                     <div className="flex flex-col sm:flex-row sm:items-center gap-4">
                       <div className="w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0 bg-[hsl(var(--chart-4)/0.15)]">
                         <Cake className="w-5 h-5 text-[hsl(var(--chart-4))]" />
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <h4 className="font-semibold">{b.name}</h4>
+                          <h4 className="font-semibold">{item.name}</h4>
                           <Badge variant="outline" className="text-xs">Cumpleaños</Badge>
                         </div>
                         <div className="flex gap-4 text-xs text-muted-foreground mt-1 flex-wrap">
-                          <span className="flex items-center gap-1"><CalendarDays className="w-3 h-3" /> {monthShortLabel} {b.day}</span>
-                          <span className="flex items-center gap-1"><Cake className="w-3 h-3" /> Cumple {b.age} {b.age === 1 ? "año" : "años"}</span>
-                          <span className="flex items-center gap-1"><Users className="w-3 h-3" /> {b.category}</span>
+                          <span className="flex items-center gap-1"><CalendarDays className="w-3 h-3" /> {item.dateLabel}</span>
+                          <span className="flex items-center gap-1"><Cake className="w-3 h-3" /> Cumple {item.age} {item.age === 1 ? "año" : "años"}</span>
+                          <span className="flex items-center gap-1"><Users className="w-3 h-3" /> {item.category}</span>
                         </div>
                       </div>
-                      <Button variant="outline" size="sm" onClick={() => setSelectedBirthday(b)}>Ver detalle</Button>
+                      <Button variant="outline" size="sm" onClick={() => setSelectedBirthday(item)}>Ver detalle</Button>
                     </div>
                   </Card>
-                ))}
-                {events.map((e) => (
-                  <Card key={e.id} className="p-4 hover:shadow-md transition-shadow">
+                ) : (
+                  <Card key={item.id} className="p-4 hover:shadow-md transition-shadow">
                     <div className="flex flex-col sm:flex-row sm:items-center gap-4">
                       <div className={`w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0 ${
-                        e.type === "match" ? "bg-[hsl(var(--kpi-amber)/0.15)]" : "bg-primary/10"
+                        item.type === "match" ? "bg-[hsl(var(--kpi-amber)/0.15)]" : "bg-primary/10"
                       }`}>
-                        {e.type === "match" ? <Trophy className="w-5 h-5 text-[hsl(var(--kpi-amber))]" /> : <Dumbbell className="w-5 h-5 text-primary" />}
+                        {item.type === "match" ? <Trophy className="w-5 h-5 text-[hsl(var(--kpi-amber))]" /> : <Dumbbell className="w-5 h-5 text-primary" />}
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <h4 className="font-semibold">{e.title}</h4>
-                          <Badge variant="outline" className="text-xs">{e.type === "match" ? "Partido" : "Entrenamiento"}</Badge>
+                          <h4 className="font-semibold">{item.title}</h4>
+                          <Badge variant="outline" className="text-xs">{item.type === "match" ? "Partido" : "Entrenamiento"}</Badge>
                         </div>
                         <div className="flex gap-4 text-xs text-muted-foreground mt-1 flex-wrap">
-                          <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {monthShortLabel} {e.day} • {e.time}</span>
-                          <span className="flex items-center gap-1"><MapPin className="w-3 h-3" /> {e.location}</span>
-                          <span className="flex items-center gap-1"><Users className="w-3 h-3" /> {e.coach}</span>
+                          <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {item.dateLabel} • {item.time}</span>
+                          <span className="flex items-center gap-1"><MapPin className="w-3 h-3" /> {item.location}</span>
+                          <span className="flex items-center gap-1"><Users className="w-3 h-3" /> {item.coach}</span>
                         </div>
                       </div>
-                      <Button variant="outline" size="sm" onClick={() => setSelected(e)}>Ver detalle</Button>
+                      <Button variant="outline" size="sm" onClick={() => setSelected(item)}>Ver detalle</Button>
                     </div>
                   </Card>
                 ))}
@@ -874,7 +986,7 @@ export default function CalendarPage() {
               <div className="grid grid-cols-2 gap-3 text-sm pt-1">
                 <div className="p-3 rounded-lg border">
                   <p className="text-xs text-muted-foreground flex items-center gap-1"><CalendarDays className="w-3 h-3" /> Fecha</p>
-                  <p className="font-medium mt-1">{monthShortLabel} {selectedBirthday.day}</p>
+                  <p className="font-medium mt-1">{selectedBirthday.dateLabel}</p>
                 </div>
                 <div className="p-3 rounded-lg border">
                   <p className="text-xs text-muted-foreground flex items-center gap-1"><Cake className="w-3 h-3" /> Edad que cumple</p>
@@ -911,7 +1023,7 @@ export default function CalendarPage() {
                 <div className="grid grid-cols-2 gap-3 text-sm">
                   <div className="p-3 rounded-lg border">
                     <p className="text-xs text-muted-foreground flex items-center gap-1"><CalendarDays className="w-3 h-3" /> Fecha</p>
-                    <p className="font-medium mt-1">{monthShortLabel} {selected.day} • {selected.time}</p>
+                    <p className="font-medium mt-1">{selected.dateLabel} • {selected.time}</p>
                   </div>
                   <div className="p-3 rounded-lg border">
                     <p className="text-xs text-muted-foreground flex items-center gap-1"><MapPin className="w-3 h-3" /> Lugar</p>
