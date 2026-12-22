@@ -197,7 +197,7 @@ function ProfileCard({ user }: { user: AuthUser }) {
       <Card className="p-5 sm:p-6 transition-shadow hover:shadow-md">
         <div className="flex flex-col sm:flex-row gap-5 sm:gap-6">
           <div className="flex sm:flex-col items-center gap-3 sm:gap-2 sm:w-28 flex-shrink-0">
-            <AvatarPhotoUploader photoUrl={user.photo} initials={initial} onUploaded={refreshUser} />
+            <AvatarPhotoUploader photoUrl={user.photo} initials={initial} onUploaded={async () => { await refreshUser(); }} />
             <Badge variant="secondary" className="text-[10px]">{roleLabel}</Badge>
           </div>
 
