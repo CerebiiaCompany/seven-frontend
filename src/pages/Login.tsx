@@ -1,5 +1,5 @@
 import { useRef, useEffect, useState, type FormEvent } from "react";
-import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { isAxiosError } from "axios";
 import { Eye, EyeOff, LoaderCircle, LockKeyhole, Mail, Zap, Camera } from "lucide-react";
 import { toast } from "sonner";
@@ -320,6 +320,11 @@ export default function Login() {
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-4">
                 <Label htmlFor="password">Contraseña</Label>
+                {mode === "login" && (
+                  <Link to="/forgot-password" className="text-xs font-semibold text-primary hover:underline">
+                    ¿Olvidaste tu contraseña?
+                  </Link>
+                )}
               </div>
               <div className="relative">
                 <LockKeyhole className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />

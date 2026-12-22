@@ -1,78 +1,127 @@
-import { FormEvent, useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { LoaderCircle, LockKeyhole, Zap } from "lucide-react";
+import { type FormEvent, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { isAxiosError } from "axios";
+import { LoaderCircle, Zap } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { supabase } from "@/integrations/supabase/client";
+import { PasswordField } from "@/components/PasswordField";
+import { PasswordRequirementsChecklist } from "@/components/PasswordRequirementsChecklist";
+import { evaluatePassword } from "@/lib/passwordRequirements";
+import api from "@/lib/api";
 
+type ApiError = { error?: { message?: string; details?: Record<string, unknown> } };
+
+const INVALID_LINK = "El enlace de recuperación no es válido o ya venció. Solicita uno nuevo.";
+
+function firstDetail(value: unknown): string | null {
+  if (Array.isArray(value)) return value.length ? String(value[0]) : null;
+  return typeof value === "string" ? value : null;
+}
+
+/**
+ * Pantalla del enlace enviado por correo:
+ * `/reset-password?uid=<uidb64>&token=<token>`. Pide la nueva contraseña y
+ * la confirma en `POST /auth/password-reset/confirm/`.
+ */
 export default function ResetPassword() {
-  const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [validRecovery, setValidRecovery] = useState(window.location.hash.includes("type=recovery"));
+  const [searchParams] = useSearchParams();
+  const uid = searchParams.get("uid") ?? "";
+  const token = searchParams.get("token") ?? "";
   const navigate = useNavigate();
 
-  useEffect(() => {
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
-      if (event === "PASSWORD_RECOVERY") setValidRecovery(true);
-    });
-    return () => subscription.unsubscribe();
-  }, []);
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [linkInvalid, setLinkInvalid] = useState(!uid || !token);
+
+  const { allRequirementsMet, passwordsMatch } = evaluatePassword(password, confirmPassword);
+  const canSubmit = allRequirementsMet && passwordsMatch && !busy;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (password !== confirmPassword) {
-      toast.error("Las contraseñas no coinciden");
-      return;
-    }
+    if (!canSubmit) return;
+
     setBusy(true);
-    const { error } = await supabase.auth.updateUser({ password });
-    setBusy(false);
-    if (error) {
-      toast.error(error.message);
-      return;
+    try {
+      await api.post("/auth/password-reset/confirm/", { uid, token, new_password: password });
+      toast.success("Contraseña actualizada. Ya puedes iniciar sesión.");
+      navigate("/login", { replace: true });
+    } catch (error) {
+      const data = isAxiosError(error) ? (error.response?.data as ApiError | undefined) : undefined;
+      const details = data?.error?.details ?? {};
+      if ("token" in details || "uid" in details) {
+        setLinkInvalid(true);
+        toast.error(INVALID_LINK);
+      } else {
+        toast.error(firstDetail(details.new_password) ?? data?.error?.message ?? "No se pudo actualizar la contraseña");
+      }
+    } finally {
+      setBusy(false);
     }
-    toast.success("Contraseña actualizada");
-    navigate("/", { replace: true });
   };
 
   return (
-    <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-background px-4 py-10">
+    <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-background px-4 py-10 sm:px-6">
       <div className="absolute inset-0 auth-grid opacity-30" aria-hidden="true" />
-      <section className="glass-card-elevated relative z-10 w-full max-w-md p-6 sm:p-8">
-        <div className="mb-6 flex h-12 w-12 items-center justify-center rounded-lg bg-primary shadow-[0_0_24px_hsl(var(--primary)/0.28)]">
-          <Zap className="h-6 w-6 text-primary-foreground" />
-        </div>
-        <h1 className="text-2xl font-bold text-foreground">Nueva contraseña</h1>
-        <p className="mt-2 text-sm text-muted-foreground">Crea una contraseña segura para volver a Soccer Future.</p>
-
-        {validRecovery ? (
-          <form className="mt-6 space-y-4" onSubmit={submit}>
-            <div className="space-y-2">
-              <Label htmlFor="new-password">Nueva contraseña</Label>
-              <div className="relative">
-                <LockKeyhole className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <Input id="new-password" className="h-11 pl-10" type="password" minLength={6} value={password} onChange={(event) => setPassword(event.target.value)} required />
-              </div>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="confirm-password">Confirmar contraseña</Label>
-              <Input id="confirm-password" className="h-11" type="password" minLength={6} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} required />
-            </div>
-            <Button className="h-11 w-full" disabled={busy}>
-              {busy && <LoaderCircle className="animate-spin" />}
-              Guardar contraseña
-            </Button>
-          </form>
-        ) : (
-          <div className="mt-6 space-y-4">
-            <p className="rounded-lg border border-border bg-secondary p-4 text-sm text-muted-foreground">Este enlace no es válido o ya venció.</p>
-            <Button asChild className="w-full"><Link to="/login">Solicitar otro enlace</Link></Button>
+      <div className="relative z-10 w-full max-w-md">
+        <div className="mb-8 flex flex-col items-center text-center">
+          <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-lg bg-primary shadow-[0_0_30px_hsl(var(--primary)/0.28)]">
+            <Zap className="h-7 w-7 text-primary-foreground" />
           </div>
-        )}
-      </section>
+          <p className="font-display text-2xl font-bold text-foreground">Soccer Future</p>
+          <p className="mt-1 text-xs font-semibold uppercase text-primary">Seven Soccer Club</p>
+        </div>
+
+        <section className="glass-card-elevated p-5 sm:p-7" aria-labelledby="reset-password-title">
+          <div className="mb-6">
+            <h1 id="reset-password-title" className="text-2xl font-bold text-foreground">Nueva contraseña</h1>
+            <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+              Crea una contraseña segura para volver a Soccer Future.
+            </p>
+          </div>
+
+          {linkInvalid ? (
+            <div className="space-y-4">
+              <p className="rounded-lg border border-border bg-secondary p-4 text-sm text-muted-foreground" role="alert">{INVALID_LINK}</p>
+              <Button asChild className="h-11 w-full font-semibold"><Link to="/forgot-password">Solicitar otro enlace</Link></Button>
+            </div>
+          ) : (
+            <form className="space-y-4" onSubmit={submit}>
+              <PasswordField
+                id="new-password"
+                label="Nueva contraseña"
+                value={password}
+                onChange={setPassword}
+                show={showPassword}
+                onToggleShow={() => setShowPassword((v) => !v)}
+                autoComplete="new-password"
+              />
+              <PasswordField
+                id="confirm-password"
+                label="Confirmar nueva contraseña"
+                value={confirmPassword}
+                onChange={setConfirmPassword}
+                show={showConfirm}
+                onToggleShow={() => setShowConfirm((v) => !v)}
+                autoComplete="new-password"
+              />
+
+              <PasswordRequirementsChecklist newPassword={password} confirmPassword={confirmPassword} />
+
+              <Button type="submit" className="h-11 w-full font-semibold" disabled={!canSubmit}>
+                {busy && <LoaderCircle className="animate-spin" />}
+                Guardar contraseña
+              </Button>
+            </form>
+          )}
+
+          <div className="mt-6 text-center text-sm text-muted-foreground">
+            <Link to="/login" className="font-semibold text-primary hover:underline">Volver al inicio de sesión</Link>
+          </div>
+        </section>
+      </div>
     </main>
   );
 }
