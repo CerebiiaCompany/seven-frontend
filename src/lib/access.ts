@@ -24,7 +24,7 @@ import type { AuthUser } from "@/contexts/AuthContext";
  *                psicológica; los entrenadores ven las otras tres, ver
  *                `allowedMethodologiesFor` en `lib/exercises.ts`) y
  *                Deportistas (solo lectura, para elegir a quién evaluar).
- * - aux_admin  → únicamente Pagos, Formularios y Contenido.
+ * - aux_admin  → únicamente Pagos, Finanzas, Formularios y Contenido.
  * - player     → únicamente Portal Futbolista (también representa a los padres).
  *
  * Configuración queda siempre disponible para cualquier rol autenticado; lo
@@ -40,7 +40,7 @@ const COACH_PATHS = new Set([
 
 const PSYCHOLOGIST_PATHS = new Set(["/coaches", "/players"]);
 
-const AUX_ADMIN_PATHS = new Set(["/payments", "/forms", "/content"]);
+const AUX_ADMIN_PATHS = new Set(["/payments", "/finance", "/forms", "/content"]);
 
 const PLAYER_PATHS = new Set([FAMILY_PATH]);
 
