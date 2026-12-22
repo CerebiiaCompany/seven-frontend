@@ -1,11 +1,17 @@
 import { useEffect, useState } from "react";
 import type { ComponentType, CSSProperties } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { isAxiosError } from "axios";
 import {
   Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
-import { FileDown, Plus, Scale, Search, Trash2, TrendingDown, TrendingUp } from "lucide-react";
+import { FileDown, LoaderCircle, Pencil, Plus, Scale, Search, Trash2, TrendingDown, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
 import { DashboardLayout } from "@/components/DashboardLayout";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -15,25 +21,15 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import api from "@/lib/api";
+import {
+  EXPENSE_CATEGORIES, EXPENSE_PAYMENT_METHODS, expenseCategoryLabel, expenseMethodLabel,
+  useDeleteExpense, useExpenses, useSaveExpense,
+  type Expense, type ExpenseCategory, type ExpensePaymentMethod,
+} from "@/lib/finance";
 import type { Payment } from "@/pages/Payments";
 
-interface Expense {
-  id: string;
-  date: string;
-  category: string;
-  concept: string;
-  amount: number;
-  method: string;
-  provider?: string;
-}
-
-const EXPENSES_STORAGE_KEY = "sf_expenses";
-const EXPENSE_CATEGORIES = [
-  "Nómina entrenadores", "Arriendo canchas", "Implementos", "Uniformes",
-  "Transporte", "Torneos", "Servicios", "Marketing", "Otros",
-];
-const PAYMENT_METHODS = ["Transferencia", "Efectivo", "Tarjeta", "PSE", "Nequi"];
 const MONTH_LABELS = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
 const CHART_COLORS = ["--kpi-green", "--kpi-blue", "--kpi-amber", "--kpi-red", "--primary", "--muted-foreground"];
 const INCOME_TYPES = [
@@ -54,33 +50,41 @@ const compactMoney = (n: number) =>
 
 const localDateKey = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 
-const buildSeedExpenses = (year: number, lastMonth: number): Expense[] => {
-  const expenses: Expense[] = [];
-  for (let month = 1; month <= lastMonth; month++) {
-    expenses.push({
-      id: `EG-${month}-1`, date: `${year}-${pad(month)}-01`, category: "Nómina entrenadores",
-      concept: "Pago entrenadores", amount: 1800000, method: "Transferencia",
-    });
-    expenses.push({
-      id: `EG-${month}-2`, date: `${year}-${pad(month)}-05`, category: "Arriendo canchas",
-      concept: "Cancha sintética", amount: 600000, method: "Transferencia", provider: "Complejo El Golazo",
-    });
-    if (month % 3 === 0) {
-      expenses.push({
-        id: `EG-${month}-3`, date: `${year}-${pad(month)}-12`, category: "Implementos",
-        concept: "Balones y conos", amount: 350000, method: "Tarjeta",
-      });
-    }
-  }
-  return expenses;
-};
+interface ExpenseForm {
+  date: string;
+  category: ExpenseCategory;
+  concept: string;
+  amount: string;
+  payment_method: ExpensePaymentMethod;
+  provider: string;
+  notes: string;
+}
 
-const loadExpenses = (year: number, lastMonth: number): Expense[] => {
-  try {
-    const raw = localStorage.getItem(EXPENSES_STORAGE_KEY);
-    if (raw) return JSON.parse(raw) as Expense[];
-  } catch { /* usa la semilla */ }
-  return buildSeedExpenses(year, lastMonth);
+const emptyForm = (date: string): ExpenseForm => ({
+  date,
+  category: EXPENSE_CATEGORIES[0].value,
+  concept: "",
+  amount: "",
+  payment_method: EXPENSE_PAYMENT_METHODS[0].value,
+  provider: "",
+  notes: "",
+});
+
+function extractErrorMessage(error: unknown, fallback: string): string {
+  if (isAxiosError(error)) {
+    const data = error.response?.data as { error?: { message?: string } } | undefined;
+    if (data?.error?.message) return data.error.message;
+  }
+  return fallback;
+}
+
+// Clave antigua: los egresos vivían solo en este navegador. Ahora salen de la
+// API; se borra la copia local para no dejar datos huérfanos.
+const LEGACY_EXPENSES_STORAGE_KEY = "sf_expenses";
+
+const fetchPayments = async (): Promise<Payment[]> => {
+  const { data } = await api.get<{ results?: Payment[] } | Payment[]>("/payments/", { params: { page_size: 500 } });
+  return Array.isArray(data) ? data : data.results ?? [];
 };
 
 const balanceFor = (prefix: string, payments: Payment[], expenses: Expense[]) => {
@@ -93,8 +97,10 @@ const balanceFor = (prefix: string, payments: Payment[], expenses: Expense[]) =>
 
 const exportExpenses = (expenses: Expense[]) => {
   const rows: (string | number)[][] = [
-    ["Fecha", "Categoría", "Concepto", "Proveedor", "Método", "Monto"],
-    ...expenses.map((e) => [e.date, e.category, e.concept, e.provider ?? "", e.method, e.amount]),
+    ["Fecha", "Categoría", "Concepto", "Proveedor", "Método", "Monto", "Notas"],
+    ...expenses.map((e) => [
+      e.date, expenseCategoryLabel(e.category), e.concept, e.provider, expenseMethodLabel(e.payment_method), e.amount, e.notes,
+    ]),
   ];
   const csv = rows.map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(",")).join("\n");
   const url = URL.createObjectURL(new Blob([String.fromCharCode(0xfeff), csv], { type: "text/csv" }));
@@ -128,34 +134,27 @@ const KpiCard = ({ label, value, icon: Icon, color }: KpiCardProps) => (
 
 export default function Finance() {
   const [today] = useState(() => new Date());
-  const year = today.getFullYear();
+  const [month, setMonth] = useState(`${today.getFullYear()}-${pad(today.getMonth() + 1)}`);
+  // El balance general y los egresos se cargan por año: el del mes elegido.
+  const year = Number(month.slice(0, 4));
 
-  const [expenses, setExpenses] = useState<Expense[]>(() => loadExpenses(year, today.getMonth() + 1));
-  const [payments, setPayments] = useState<Payment[]>([]);
+  const expensesQuery = useExpenses(year);
+  const expenses = expensesQuery.data ?? [];
+  const paymentsQuery = useQuery({ queryKey: ["payments", "finance"], queryFn: fetchPayments });
+  const payments = paymentsQuery.data ?? [];
+  const saveMutation = useSaveExpense();
+  const deleteMutation = useDeleteExpense();
 
   useEffect(() => {
-    api.get<{ results?: Payment[] } | Payment[]>("/payments/?page_size=500")
-      .then((res) => {
-        const raw = res.data;
-        setPayments(Array.isArray(raw) ? raw : (raw as { results?: Payment[] }).results ?? []);
-      })
-      .catch(() => {/* silencioso en finanzas */ });
+    try {
+      localStorage.removeItem(LEGACY_EXPENSES_STORAGE_KEY);
+    } catch { /* almacenamiento no disponible */ }
   }, []);
 
-  useEffect(() => {
-    localStorage.setItem(EXPENSES_STORAGE_KEY, JSON.stringify(expenses));
-  }, [expenses]);
-
-  const [month, setMonth] = useState(`${year}-${pad(today.getMonth() + 1)}`);
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [form, setForm] = useState({
-    date: localDateKey(today),
-    category: EXPENSE_CATEGORIES[0],
-    concept: "",
-    amount: "",
-    method: PAYMENT_METHODS[0],
-    provider: "",
-  });
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [form, setForm] = useState<ExpenseForm>(() => emptyForm(localDateKey(today)));
+  const [pendingDelete, setPendingDelete] = useState<Expense | null>(null);
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
 
@@ -168,9 +167,9 @@ export default function Finance() {
   });
 
   const expensesByCategory = EXPENSE_CATEGORIES
-    .map((name) => ({
+    .map(({ value: category, label: name }) => ({
       name,
-      value: expenses.filter((e) => e.date.startsWith(month) && e.category === name).reduce((sum, e) => sum + e.amount, 0),
+      value: expenses.filter((e) => e.date.startsWith(month) && e.category === category).reduce((sum, e) => sum + e.amount, 0),
     }))
     .filter((c) => c.value);
 
@@ -183,30 +182,64 @@ export default function Finance() {
   }));
 
   const filteredExpenses = expenses
-    .filter((e) => (e.concept + (e.provider ?? "")).toLowerCase().includes(search.toLowerCase())
+    .filter((e) => `${e.concept} ${e.provider} ${e.notes}`.toLowerCase().includes(search.toLowerCase())
       && (categoryFilter === "all" || e.category === categoryFilter))
     .sort((a, b) => b.date.localeCompare(a.date));
 
-  const saveExpense = () => {
-    if (!form.concept.trim() || !Number(form.amount)) {
-      toast.error("Completa concepto y monto");
-      return;
-    }
-    setExpenses((prev) => [{
-      id: `EG-${Date.now()}`,
-      ...form,
-      concept: form.concept.trim(),
-      amount: Number(form.amount),
-      provider: form.provider.trim() || undefined,
-    }, ...prev]);
-    toast.success("Egreso registrado");
-    setDialogOpen(false);
-    setForm({ ...form, concept: "", amount: "", provider: "" });
+  const openCreate = () => {
+    setEditingId(null);
+    setForm(emptyForm(month === localDateKey(today).slice(0, 7) ? localDateKey(today) : `${month}-01`));
+    setDialogOpen(true);
   };
 
-  const deleteExpense = (id: string) => {
-    setExpenses((prev) => prev.filter((e) => e.id !== id));
-    toast.success("Egreso eliminado");
+  const openEdit = (expense: Expense) => {
+    setEditingId(expense.id);
+    setForm({
+      date: expense.date,
+      category: expense.category,
+      concept: expense.concept,
+      amount: String(expense.amount),
+      payment_method: expense.payment_method,
+      provider: expense.provider,
+      notes: expense.notes,
+    });
+    setDialogOpen(true);
+  };
+
+  const saveExpense = async () => {
+    const amount = Number(form.amount);
+    if (!form.date || !form.concept.trim() || !Number.isFinite(amount) || amount <= 0) {
+      toast.error("Completa fecha, concepto y un monto mayor a cero");
+      return;
+    }
+    try {
+      await saveMutation.mutateAsync({
+        id: editingId ?? undefined,
+        input: {
+          ...form,
+          concept: form.concept.trim(),
+          provider: form.provider.trim(),
+          notes: form.notes.trim(),
+          amount,
+        },
+      });
+      toast.success(editingId ? "Egreso actualizado" : "Egreso registrado");
+      setDialogOpen(false);
+    } catch (error) {
+      toast.error(extractErrorMessage(error, "No se pudo guardar el egreso"));
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!pendingDelete) return;
+    try {
+      await deleteMutation.mutateAsync(pendingDelete.id);
+      toast.success("Egreso eliminado");
+    } catch (error) {
+      toast.error(extractErrorMessage(error, "No se pudo eliminar el egreso"));
+    } finally {
+      setPendingDelete(null);
+    }
   };
 
   return (
@@ -219,11 +252,19 @@ export default function Finance() {
           </div>
           <div className="flex gap-2">
             <Input type="month" aria-label="Mes" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} className="w-40" />
-            <Button className="gap-2" onClick={() => setDialogOpen(true)}>
+            <Button className="gap-2" onClick={openCreate}>
               <Plus className="w-4 h-4" />Egreso
             </Button>
           </div>
         </div>
+
+        {(expensesQuery.isError || paymentsQuery.isError) && (
+          <Card className="p-4 border-destructive/40 text-sm text-destructive">
+            {expensesQuery.isError && "No se pudieron cargar los egresos. "}
+            {paymentsQuery.isError && "No se pudieron cargar los ingresos (pagos). "}
+            Los totales pueden estar incompletos.
+          </Card>
+        )}
 
         <Tabs defaultValue="monthly" className="space-y-4">
           <TabsList>
@@ -336,7 +377,7 @@ export default function Finance() {
                   <SelectTrigger className="sm:w-48"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">Todas las categorías</SelectItem>
-                    {EXPENSE_CATEGORIES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                    {EXPENSE_CATEGORIES.map((c) => <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>)}
                   </SelectContent>
                 </Select>
                 <Button variant="outline" className="gap-2 sm:ml-auto" onClick={() => exportExpenses(filteredExpenses)}>
@@ -356,7 +397,19 @@ export default function Finance() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {filteredExpenses.map((expense) => (
+                    {expensesQuery.isLoading ? (
+                      <TableRow>
+                        <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
+                          <LoaderCircle className="mx-auto h-5 w-5 animate-spin" />
+                        </TableCell>
+                      </TableRow>
+                    ) : filteredExpenses.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={6} className="py-10 text-center text-sm text-muted-foreground">
+                          {expenses.length ? "Ningún egreso coincide con el filtro" : `Sin egresos registrados en ${year}`}
+                        </TableCell>
+                      </TableRow>
+                    ) : filteredExpenses.map((expense) => (
                       <TableRow key={expense.id}>
                         <TableCell className="text-sm whitespace-nowrap">
                           {new Date(`${expense.date}T00:00:00`).toLocaleDateString("es-CO")}
@@ -364,12 +417,16 @@ export default function Finance() {
                         <TableCell>
                           <p className="font-medium">{expense.concept}</p>
                           {expense.provider && <p className="text-xs text-muted-foreground">{expense.provider}</p>}
+                          {expense.notes && <p className="text-xs text-muted-foreground line-clamp-2">{expense.notes}</p>}
                         </TableCell>
-                        <TableCell><Badge variant="outline">{expense.category}</Badge></TableCell>
-                        <TableCell className="text-sm">{expense.method}</TableCell>
+                        <TableCell><Badge variant="outline">{expenseCategoryLabel(expense.category)}</Badge></TableCell>
+                        <TableCell className="text-sm">{expenseMethodLabel(expense.payment_method)}</TableCell>
                         <TableCell className="text-right font-semibold">{money(expense.amount)}</TableCell>
-                        <TableCell className="text-right">
-                          <Button variant="ghost" size="icon" aria-label="Eliminar egreso" onClick={() => deleteExpense(expense.id)}>
+                        <TableCell className="text-right whitespace-nowrap">
+                          <Button variant="ghost" size="icon" aria-label="Editar egreso" onClick={() => openEdit(expense)}>
+                            <Pencil className="w-4 h-4" />
+                          </Button>
+                          <Button variant="ghost" size="icon" aria-label="Eliminar egreso" onClick={() => setPendingDelete(expense)}>
                             <Trash2 className="w-4 h-4" />
                           </Button>
                         </TableCell>
@@ -386,7 +443,7 @@ export default function Finance() {
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Registrar egreso</DialogTitle>
+            <DialogTitle>{editingId ? "Editar egreso" : "Registrar egreso"}</DialogTitle>
             <DialogDescription>Gastos del club</DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
@@ -397,15 +454,15 @@ export default function Finance() {
               </div>
               <div>
                 <Label>Monto (COP)</Label>
-                <Input type="number" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
+                <Input type="number" min={1} step="any" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
               </div>
             </div>
             <div>
               <Label>Categoría</Label>
-              <Select value={form.category} onValueChange={(category) => setForm({ ...form, category })}>
+              <Select value={form.category} onValueChange={(category) => setForm({ ...form, category: category as ExpenseCategory })}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {EXPENSE_CATEGORIES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                  {EXPENSE_CATEGORIES.map((c) => <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
@@ -420,18 +477,44 @@ export default function Finance() {
               </div>
               <div>
                 <Label>Método</Label>
-                <Select value={form.method} onValueChange={(method) => setForm({ ...form, method })}>
+                <Select
+                  value={form.payment_method}
+                  onValueChange={(method) => setForm({ ...form, payment_method: method as ExpensePaymentMethod })}
+                >
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    {PAYMENT_METHODS.map((m) => <SelectItem key={m} value={m}>{m}</SelectItem>)}
+                    {EXPENSE_PAYMENT_METHODS.map((m) => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>
             </div>
-            <Button className="w-full" onClick={saveExpense}>Guardar egreso</Button>
+            <div>
+              <Label>Notas (opcional)</Label>
+              <Textarea rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
+            </div>
+            <Button className="w-full gap-2" onClick={saveExpense} disabled={saveMutation.isPending}>
+              {saveMutation.isPending && <LoaderCircle className="w-4 h-4 animate-spin" />}
+              {editingId ? "Guardar cambios" : "Guardar egreso"}
+            </Button>
           </div>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog open={!!pendingDelete} onOpenChange={(open) => !open && setPendingDelete(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>¿Eliminar este egreso?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingDelete ? `${pendingDelete.concept} — ${money(pendingDelete.amount)}. ` : ""}
+              Dejará de contarse en los balances.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancelar</AlertDialogCancel>
+            <AlertDialogAction onClick={confirmDelete} disabled={deleteMutation.isPending}>Eliminar</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </DashboardLayout>
   );
 }
