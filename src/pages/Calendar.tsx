@@ -91,6 +91,12 @@ interface VenueOption {
   site: string;
 }
 
+/** Entrenador que puede ser responsable (GET /training-sessions/eligible-coaches/). */
+interface CoachOption {
+  id: string;
+  full_name: string;
+}
+
 const NO_VENUE = "none";
 
 const venueLabel = (v: VenueOption) => (v.site ? `${v.name} — ${v.site}` : v.name);
@@ -251,7 +257,7 @@ const upcomingBirthdays = (players: BirthdayPlayer[], now: Date, days: number): 
 
 type UpcomingItem = { kind: "birthday"; item: BirthdayItem } | { kind: "event"; item: EventItem };
 
-const emptyForm = { type: "training", title: "", date: "", time: "", venueId: "", categoryId: "", groupId: "" };
+const emptyForm = { type: "training", title: "", date: "", time: "", venueId: "", categoryId: "", groupId: "", coachId: "" };
 
 export default function CalendarPage() {
   const { user } = useAuth();
@@ -280,6 +286,11 @@ export default function CalendarPage() {
   const [venues, setVenues] = useState<VenueOption[]>([]);
   const [venuesLoading, setVenuesLoading] = useState(false);
   const [venuesError, setVenuesError] = useState(false);
+  // Responsable (solo si no crea un entrenador): entrenadores a cargo de la categoría/grupo elegidos.
+  const [coaches, setCoaches] = useState<CoachOption[]>([]);
+  const [coachesLoading, setCoachesLoading] = useState(false);
+  const [coachesError, setCoachesError] = useState(false);
+  const [coachesAttempt, setCoachesAttempt] = useState(0);
   // Convocatoria (solo partidos): deportistas de la categoría/grupo elegidos.
   const [callUpPlayers, setCallUpPlayers] = useState<CallUpPlayer[]>([]);
   const [callUpLoading, setCallUpLoading] = useState(false);
@@ -336,8 +347,37 @@ export default function CalendarPage() {
   );
 
   const isMatch = form.type === "match";
-  // Con grupos, la convocatoria espera a que se elija el grupo (el roster es del grupo).
-  const callUpReady = isMatch && !!selectedCategory && (selectedCategory.groups.length === 0 || !!form.groupId);
+  // Con grupos, la convocatoria y el responsable esperan a que se elija el grupo.
+  const scopeReady = !!selectedCategory && (selectedCategory.groups.length === 0 || !!form.groupId);
+  const callUpReady = isMatch && scopeReady;
+
+  // Al cambiar de categoría/grupo se conserva el responsable solo si sigue
+  // siendo válido; si hay un único entrenador posible, queda elegido.
+  useEffect(() => {
+    setCoaches([]);
+    setCoachesError(false);
+    setCoachesLoading(false);
+    if (isCoach || !createOpen || !scopeReady) return;
+    let cancelled = false;
+    setCoachesLoading(true);
+    api
+      .get<CoachOption[]>("/training-sessions/eligible-coaches/", {
+        params: { category: form.categoryId, group: form.groupId || undefined },
+      })
+      .then(({ data }) => {
+        if (cancelled) return;
+        setCoaches(data);
+        setForm((f) => ({
+          ...f,
+          coachId: data.length === 1 ? data[0].id : data.some((c) => c.id === f.coachId) ? f.coachId : "",
+        }));
+      })
+      .catch(() => { if (!cancelled) setCoachesError(true); })
+      .finally(() => { if (!cancelled) setCoachesLoading(false); });
+    return () => { cancelled = true; };
+  }, [isCoach, createOpen, scopeReady, form.categoryId, form.groupId, coachesAttempt]);
+
+  const noCoaches = !isCoach && scopeReady && !coachesLoading && !coachesError && coaches.length === 0;
 
   const loadCallUpPlayers = useCallback(async () => {
     if (!callUpReady) return;
@@ -534,6 +574,10 @@ export default function CalendarPage() {
       toast.error("Selecciona el grupo del evento");
       return;
     }
+    if (!isCoach && !coaches.some((c) => c.id === form.coachId)) {
+      toast.error("Selecciona el entrenador responsable del evento");
+      return;
+    }
     if (isMatch && convocados.size === 0) {
       toast.error("Selecciona al menos un deportista convocado para el partido");
       return;
@@ -548,6 +592,7 @@ export default function CalendarPage() {
         venue_id: form.venueId || null,
         category_id: form.categoryId,
         group_id: form.groupId || null,
+        ...(isCoach ? {} : { coach_id: form.coachId }),
         ...(isMatch ? { convocados: Array.from(convocados) } : {}),
       });
       const created = mapEvent(data);
@@ -684,6 +729,45 @@ export default function CalendarPage() {
                       </Select>
                     )}
                   </div>
+                  <div>
+                    <Label htmlFor="event-coach">Responsable</Label>
+                    {isCoach ? (
+                      <Input id="event-coach" value={user?.full_name ?? ""} readOnly disabled />
+                    ) : (
+                      <Select
+                        value={coaches.some((c) => c.id === form.coachId) ? form.coachId : ""}
+                        onValueChange={(v) => setForm((f) => ({ ...f, coachId: v }))}
+                        disabled={coaches.length === 0}
+                      >
+                        <SelectTrigger id="event-coach">
+                          <SelectValue
+                            placeholder={
+                              !selectedCategory ? "Selecciona primero una categoría"
+                                : !scopeReady ? "Selecciona primero un grupo"
+                                  : coachesLoading ? "Cargando entrenadores..."
+                                    : noCoaches ? "Sin entrenadores a cargo"
+                                      : "Selecciona un entrenador"
+                            }
+                          />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {coaches.map((c) => <SelectItem key={c.id} value={c.id}>{c.full_name}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    )}
+                    {coachesError ? (
+                      <p className="text-xs text-destructive mt-1">
+                        No se pudieron cargar los entrenadores.{" "}
+                        <button type="button" className="underline" onClick={() => setCoachesAttempt((n) => n + 1)}>
+                          Reintentar
+                        </button>
+                      </p>
+                    ) : noCoaches ? (
+                      <p className="text-xs text-destructive mt-1">
+                        {form.groupId ? "Este grupo" : "Esta categoría"} no tiene un entrenador a cargo. Asígnale uno en Usuarios y roles para poder crear el evento.
+                      </p>
+                    ) : null}
+                  </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <Label>Fecha</Label>
@@ -753,7 +837,7 @@ export default function CalendarPage() {
                   <Button
                     className="w-full"
                     onClick={createEvent}
-                    disabled={saving || categoriesLoading || categories.length === 0}
+                    disabled={saving || categoriesLoading || categories.length === 0 || coachesLoading || noCoaches}
                   >
                     {saving ? "Creando..." : "Crear evento"}
                   </Button>
