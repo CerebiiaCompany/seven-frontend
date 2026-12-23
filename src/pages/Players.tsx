@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
-import { Search, Filter, ChevronRight, RefreshCw } from "lucide-react";
+import { Search, ChevronRight, RefreshCw } from "lucide-react";
 import { motion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { CheckboxFilter } from "@/components/CheckboxFilter";
 import { UserAvatar } from "@/components/UserAvatar";
 import { PlayerStandingBadge, type PlayerStanding } from "@/components/PlayerStandingBadge";
 import api from "@/lib/api";
@@ -219,59 +220,73 @@ export const fetchPlayer = async (idOrSlug: string): Promise<Player> => {
   return { ...player, details: mapApiDetails(data) };
 };
 
-const ALL_CATEGORIES = "Todas";
-
-type StandingFilter = "all" | "active" | "inactive";
+type StandingFilter = "active" | "inactive";
 const STANDING_FILTERS: { value: StandingFilter; label: string }[] = [
-  { value: "all", label: "Todos" },
   { value: "active", label: "Activos" },
   { value: "inactive", label: "Inactivos" },
 ];
+
+/**
+ * Confirmados del backend. `/players/` acepta una sola `category` por petición,
+ * así que con varias se hace una por categoría y se conserva el orden del
+ * listado (más recientes primero).
+ */
+const fetchConfirmed = async (categories: string[]): Promise<ApiPlayer[]> => {
+  const responses = await Promise.all(
+    (categories.length ? categories : [undefined]).map((category) =>
+      api.get<{ results: ApiPlayer[] }>("/players/", {
+        params: { status: "confirmed", category, page_size: 100 },
+      })
+    )
+  );
+  const results = responses.flatMap(({ data }) => data.results);
+  return responses.length > 1 ? results.sort((a, b) => b.created_at.localeCompare(a.created_at)) : results;
+};
 
 const Players = () => {
   const [players, setPlayers] = useState<Player[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [search, setSearch] = useState("");
-  const [selectedCategory, setSelectedCategory] = useState(ALL_CATEGORIES);
-  const [standingFilter, setStandingFilter] = useState<StandingFilter>("all");
+  const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
+  const [selectedStandings, setSelectedStandings] = useState<StandingFilter[]>([]);
   const [loading, setLoading] = useState(true);
   const [denied, setDenied] = useState(false);
+  const lastRequest = useRef(0);
   const navigate = useNavigate();
 
   useEffect(() => {
     api
       .get<string[]>("/players/categories/")
       .then(({ data }) => setCategories(data))
-      .catch(() => { /* el filtro queda solo con "Todas" si falla */ });
+      .catch(() => { /* el filtro queda deshabilitado si falla */ });
   }, []);
 
   // El filtro de categoría (y el de "solo confirmados") se envían al backend
   // como query params — el servidor es quien realmente restringe los datos,
   // no solo la interfaz.
   const load = useCallback(async () => {
+    // Al marcar varias casillas seguidas solo cuenta la última petición.
+    const request = ++lastRequest.current;
     setLoading(true);
     try {
-      const { data } = await api.get<{ results: ApiPlayer[] }>("/players/", {
-        params: {
-          status: "confirmed",
-          category: selectedCategory === ALL_CATEGORIES ? undefined : selectedCategory,
-          page_size: 100,
-        },
-      });
-      const mapped = data.results.map(mapApiPlayer);
+      const mapped = (await fetchConfirmed(selectedCategories)).map(mapApiPlayer);
+      if (request !== lastRequest.current) return;
       setDenied(false);
       setPlayers(mapped);
       cachePlayers(mapped);
     } catch (error) {
-      if (isAxiosError(error) && error.response?.status === 403) {
+      if (request === lastRequest.current && isAxiosError(error) && error.response?.status === 403) {
         setDenied(true);
       }
     } finally {
-      setLoading(false);
+      if (request === lastRequest.current) setLoading(false);
     }
-  }, [selectedCategory]);
+  }, [selectedCategories]);
 
   useEffect(() => { load(); }, [load]);
+
+  // Ninguno o ambos estados marcados = todos.
+  const standing = selectedStandings.length === 1 ? selectedStandings[0] : null;
 
   // El buscador solo refina en el cliente sobre el subconjunto ya filtrado
   // por el backend (confirmados + categoría), nunca sobre el listado completo.
@@ -280,12 +295,11 @@ const Players = () => {
       players.filter(
         (p) =>
           p.name.toLowerCase().includes(search.toLowerCase()) &&
-          (standingFilter === "all" || (standingFilter === "inactive") === isInactivePlayer(p))
+          (!standing || (standing === "inactive") === isInactivePlayer(p))
       ),
-    [players, search, standingFilter]
+    [players, search, standing]
   );
-  const inactiveCount = useMemo(() => players.filter(isInactivePlayer).length, [players]);
-  const activeCount = players.length - inactiveCount;
+  const hasFilters = search !== "" || selectedCategories.length > 0 || standing !== null;
 
   if (denied) {
     return (
@@ -303,12 +317,7 @@ const Players = () => {
     <DashboardLayout>
       <div className="p-4 sm:p-6 lg:p-8 max-w-[1400px]">
         <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-6">
-          <div>
-            <h1 className="text-2xl font-display font-bold text-foreground">Deportistas</h1>
-            <p className="text-sm text-muted-foreground mt-1">
-              {players.length} deportista{players.length === 1 ? "" : "s"} confirmado{players.length === 1 ? "" : "s"} · {activeCount} activo{activeCount === 1 ? "" : "s"} · {inactiveCount} inactivo{inactiveCount === 1 ? "" : "s"}
-            </p>
-          </div>
+          <h1 className="text-2xl font-display font-bold text-foreground">Deportistas</h1>
           <Button variant="outline" className="gap-2" onClick={load} disabled={loading}>
             <RefreshCw className="w-4 h-4" /> Actualizar
           </Button>
@@ -316,46 +325,31 @@ const Players = () => {
 
         {/* Filters */}
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.1 }} className="flex flex-col sm:flex-row gap-3 mb-6">
-          <div className="relative flex-1 max-w-sm">
+          <div className="relative flex-1 sm:max-w-sm">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
             <input
               type="text"
               placeholder="Buscar jugador..."
+              aria-label="Buscar jugador"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-border bg-card text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/30"
             />
           </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <Filter className="w-4 h-4 text-muted-foreground" />
-            {[ALL_CATEGORIES, ...categories].map((cat) => (
-              <button
-                key={cat}
-                onClick={() => setSelectedCategory(cat)}
-                className={`text-xs px-3 py-1.5 rounded-full font-medium transition-colors ${
-                  selectedCategory === cat
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-secondary text-secondary-foreground hover:bg-muted"
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
-          </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            {STANDING_FILTERS.map((f) => (
-              <button
-                key={f.value}
-                onClick={() => setStandingFilter(f.value)}
-                className={`text-xs px-3 py-1.5 rounded-full font-medium transition-colors ${
-                  standingFilter === f.value
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-secondary text-secondary-foreground hover:bg-muted"
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
+          <div className="grid grid-cols-2 gap-3 sm:flex">
+            <CheckboxFilter
+              label="Categorías"
+              options={categories.map((name) => ({ value: name, label: name }))}
+              selected={selectedCategories}
+              onChange={setSelectedCategories}
+            />
+            <CheckboxFilter
+              label="Estado"
+              options={STANDING_FILTERS}
+              selected={selectedStandings}
+              onChange={setSelectedStandings}
+              active={standing !== null}
+            />
           </div>
         </motion.div>
 
@@ -381,7 +375,7 @@ const Players = () => {
                 ) : filtered.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="text-center text-sm text-muted-foreground py-10">
-                      No hay deportistas confirmados{standingFilter === "active" ? " activos" : standingFilter === "inactive" ? " inactivos" : ""}{selectedCategory !== ALL_CATEGORIES ? ` en ${selectedCategory}` : ""}.
+                      {hasFilters ? "Ningún deportista coincide con los filtros." : "No hay deportistas confirmados."}
                     </td>
                   </tr>
                 ) : (
