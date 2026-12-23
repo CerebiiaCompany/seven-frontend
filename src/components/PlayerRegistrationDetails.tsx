@@ -1,6 +1,10 @@
 import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import { ClipboardList, HeartPulse, IdCard, Phone, Ruler, Trophy, User, Users } from "lucide-react";
+import {
+  ageFrom, DOCUMENT_TYPE_LABELS, formatDate, formatDateTime, formatMeasure, labelOf, MODALITY_LABELS,
+  RELATIONSHIP_LABELS, SEX_LABELS, STATUS_LABELS, yesNo,
+} from "@/lib/playerDetails";
 import type { PlayerDetails } from "@/pages/Players";
 
 // ---------------------------------------------------------------------------
@@ -14,95 +18,26 @@ import type { PlayerDetails } from "@/pages/Players";
 
 const EMPTY = "—";
 
-const SEX_LABELS: Record<string, string> = { masculino: "Masculino", femenino: "Femenino" };
-
-const DOCUMENT_TYPE_LABELS: Record<string, string> = {
-  CC: "Cédula de ciudadanía",
-  TI: "Tarjeta de identidad",
-  CE: "Cédula de extranjería",
-  PA: "Pasaporte",
-  RC: "Registro civil",
-  otro: "Otro",
-};
-
-const RELATIONSHIP_LABELS: Record<string, string> = {
-  madre: "Madre",
-  padre: "Padre",
-  abuelo: "Abuelo/a",
-  tio: "Tío/a",
-  hermano: "Hermano/a",
-  tutor_legal: "Tutor legal",
-  otro: "Otro",
-};
-
-const MODALITY_LABELS: Record<string, string> = {
-  futbol_7: "Fútbol 7",
-  futbol_11: "Fútbol 11",
-  futsal: "Fútbol sala / Futsal",
-  otro: "Otra",
-};
-
-const STATUS_LABELS: Record<PlayerDetails["status"], string> = {
-  pending: "Pendiente",
-  confirmed: "Confirmado",
-  rejected: "Rechazado",
-};
-
-const label = (map: Record<string, string>, value: string) => (value ? map[value] ?? value : "");
-
-const yesNo = (value: boolean | null) => (value === null ? "" : value ? "Sí" : "No");
-
-// "2010-03-15" se interpreta como fecha local (no UTC) para no correr un día.
-const formatDate = (value: string | null) => {
-  if (!value) return "";
-  const [y, m, d] = value.slice(0, 10).split("-").map(Number);
-  if (!y || !m || !d) return value;
-  return new Date(y, m - 1, d).toLocaleDateString("es-CO", { day: "numeric", month: "long", year: "numeric" });
-};
-
-const formatDateTime = (value: string | null) => {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString("es-CO", { day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit" });
-};
-
-const ageFrom = (value: string | null) => {
-  if (!value) return null;
-  const [y, m, d] = value.slice(0, 10).split("-").map(Number);
-  if (!y || !m || !d) return null;
-  const today = new Date();
-  let age = today.getFullYear() - y;
-  if (today.getMonth() + 1 < m || (today.getMonth() + 1 === m && today.getDate() < d)) age -= 1;
-  return Math.max(0, age);
-};
-
-const formatMeasure = (value: string | null, unit: string) => {
-  if (value === null) return "";
-  const num = Number(value);
-  if (Number.isNaN(num)) return value;
-  return `${num.toLocaleString("es-CO", { maximumFractionDigits: 2 })} ${unit}`;
-};
-
 interface FieldProps {
   label: string;
   value?: ReactNode;
   wide?: boolean;
+  emptyText?: string;
 }
 
-const Field = ({ label: fieldLabel, value, wide }: FieldProps) => {
+export const Field = ({ label: fieldLabel, value, wide, emptyText = EMPTY }: FieldProps) => {
   const isEmpty = value === undefined || value === null || value === "";
   return (
     <div className={`min-w-0 ${wide ? "sm:col-span-2" : ""}`}>
       <dt className="text-xs text-muted-foreground">{fieldLabel}</dt>
       <dd className="text-sm text-foreground font-medium mt-0.5 break-words [overflow-wrap:anywhere] whitespace-pre-line">
-        {isEmpty ? <span className="text-muted-foreground font-normal">{EMPTY}</span> : value}
+        {isEmpty ? <span className="text-muted-foreground font-normal">{emptyText}</span> : value}
       </dd>
     </div>
   );
 };
 
-const Section = ({ icon: Icon, title, children }: { icon: LucideIcon; title: string; children: ReactNode }) => (
+export const Section = ({ icon: Icon, title, children }: { icon: LucideIcon; title: string; children: ReactNode }) => (
   <section className="rounded-xl border border-border/60 bg-background/40 p-4 min-w-0">
     <div className="flex items-center gap-2 mb-3">
       <Icon className="w-4 h-4 text-primary shrink-0" />
@@ -133,7 +68,7 @@ export function PlayerRegistrationDetails({ details: d }: Props) {
         <Section icon={User} title="Datos personales">
           <Field label="Nombre completo" value={d.fullName} wide />
           <Field label="Fecha de nacimiento" value={birth ? `${birth}${age !== null ? ` (${age} años)` : ""}` : ""} />
-          <Field label="Sexo" value={label(SEX_LABELS, d.sex)} />
+          <Field label="Sexo" value={labelOf(SEX_LABELS, d.sex)} />
           <Field label="Ciudad" value={d.city} />
           <Field label="Dirección" value={d.address} />
           <Field
@@ -148,7 +83,7 @@ export function PlayerRegistrationDetails({ details: d }: Props) {
         </Section>
 
         <Section icon={IdCard} title="Documento de identidad">
-          <Field label="Tipo de documento" value={label(DOCUMENT_TYPE_LABELS, d.documentType)} />
+          <Field label="Tipo de documento" value={labelOf(DOCUMENT_TYPE_LABELS, d.documentType)} />
           <Field label="Número de documento" value={d.documentId} />
         </Section>
 
@@ -159,7 +94,7 @@ export function PlayerRegistrationDetails({ details: d }: Props) {
         </Section>
 
         <Section icon={Trophy} title="Deportivo">
-          <Field label="Modalidad" value={label(MODALITY_LABELS, d.modality)} />
+          <Field label="Modalidad" value={labelOf(MODALITY_LABELS, d.modality)} />
           <Field label="¿Ha participado en otro club?" value={yesNo(d.hasPreviousClub)} />
           <Field label="Club anterior" value={d.previousClub} wide />
           <Field label="Categoría" value={d.category ?? ""} />
@@ -175,10 +110,10 @@ export function PlayerRegistrationDetails({ details: d }: Props) {
 
         <Section icon={Users} title="Acudiente">
           <Field label="Nombre" value={d.guardianName} wide />
-          <Field label="Parentesco" value={label(RELATIONSHIP_LABELS, d.guardianRelationship)} />
+          <Field label="Parentesco" value={labelOf(RELATIONSHIP_LABELS, d.guardianRelationship)} />
           <Field label="Teléfono" value={d.guardianPhone ? <ExternalLink href={`tel:${d.guardianPhone}`}>{d.guardianPhone}</ExternalLink> : ""} />
           <Field label="Correo" value={d.guardianEmail ? <ExternalLink href={`mailto:${d.guardianEmail}`}>{d.guardianEmail}</ExternalLink> : ""} wide />
-          <Field label="Tipo de documento" value={label(DOCUMENT_TYPE_LABELS, d.guardianDocumentType)} />
+          <Field label="Tipo de documento" value={labelOf(DOCUMENT_TYPE_LABELS, d.guardianDocumentType)} />
           <Field label="Número de documento" value={d.guardianDocumentId} />
         </Section>
 

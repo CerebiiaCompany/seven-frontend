@@ -10,44 +10,19 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "@/hooks/use-toast";
-import { CheckCircle2, Clock, Search, XCircle, RefreshCw } from "lucide-react";
-import { playerPositions } from "@/pages/Players";
+import { CheckCircle2, Clock, FileText, Search, XCircle, RefreshCw } from "lucide-react";
+import { RegistrationDetailDialog } from "@/components/RegistrationDetailDialog";
+import { useAuth } from "@/contexts/AuthContext";
+import { playerPositions, type ApiPaymentStanding, type ApiPlayer } from "@/pages/Players";
 
-type RegistrationStatus = "pending" | "confirmed" | "rejected";
+type RegistrationStatus = ApiPlayer["status"];
 
 interface NamedRef {
   id: string;
   name: string;
 }
 
-/** Paz y salvo calculado en el backend (`PlayerPaymentStatusService.paz_y_salvo`); solo para confirmados. */
-interface PaymentStanding {
-  paz_y_salvo: boolean;
-  payment_state: "al_dia" | "pendiente" | "atrasado";
-  reason: string;
-  overdue_periods: string[];
-}
-
-interface Registration {
-  id: string;
-  full_name: string;
-  email: string;
-  phone_number: string;
-  city: string;
-  document_id: string;
-  birth_date: string;
-  position: string;
-  category: NamedRef | null;
-  group: NamedRef | null;
-  guardian_name: string;
-  guardian_phone: string;
-  guardian_email: string;
-  emergency_contact: string;
-  status: RegistrationStatus;
-  payment_standing?: PaymentStanding | null;
-  review_note: string;
-  created_at: string;
-}
+type Registration = ApiPlayer;
 
 interface CategoryOption {
   id: string;
@@ -73,7 +48,7 @@ type PaymentFilter = "all" | "active" | "inactive";
 /** Activo = a paz y salvo (sin mensualidades vencidas); Inactivo = en mora. */
 const isActivePlayer = (r: Registration) => r.payment_standing?.paz_y_salvo !== false;
 
-const overdueLabel = (standing: PaymentStanding) => {
+const overdueLabel = (standing: ApiPaymentStanding) => {
   const n = standing.overdue_periods.length;
   return n > 0 ? `${n} mensualidad${n === 1 ? "" : "es"} vencida${n === 1 ? "" : "s"}` : standing.reason;
 };
@@ -90,6 +65,8 @@ const ageFrom = (birth: string | null) => {
 };
 
 export function RegistrationsPanel() {
+  // La ficha completa (documento, acudiente, salud) solo la abre administración.
+  const canViewDetails = useAuth().user?.role === "admin";
   const [rows, setRows] = useState<Registration[]>([]);
   const [loading, setLoading] = useState(true);
   const [denied, setDenied] = useState(false);
@@ -100,6 +77,7 @@ export function RegistrationsPanel() {
   const [confirming, setConfirming] = useState<Registration | null>(null);
   const [form, setForm] = useState({ categoryId: "", groupId: "", position: "Mediocampista", note: "" });
   const [saving, setSaving] = useState(false);
+  const [viewingId, setViewingId] = useState<string | null>(null);
 
   const [categories, setCategories] = useState<CategoryOption[]>([]);
   const [categoriesLoading, setCategoriesLoading] = useState(false);
@@ -175,6 +153,9 @@ export function RegistrationsPanel() {
     rows.forEach((r) => { if (r.status in base) base[r.status] += 1; });
     return base;
   }, [rows]);
+
+  // Se busca en `rows` para que el detalle refleje el estado tras rechazar.
+  const viewing = rows.find((r) => r.id === viewingId) ?? null;
 
   const reject = async (row: Registration) => {
     try {
@@ -369,12 +350,23 @@ export function RegistrationsPanel() {
                       )}
                     </div>
                     <div className="flex flex-wrap gap-2">
+                      {canViewDetails && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="gap-1.5 min-h-11 sm:min-h-9"
+                          aria-label={`Ver inscripción de ${r.full_name || "deportista sin nombre"}`}
+                          onClick={() => setViewingId(r.id)}
+                        >
+                          <FileText className="w-3.5 h-3.5" /> Ver inscripción
+                        </Button>
+                      )}
                       {r.status === "pending" && (
                         <>
-                          <Button size="sm" className="gap-1.5" onClick={() => openConfirm(r)}>
+                          <Button size="sm" className="gap-1.5 min-h-11 sm:min-h-9" onClick={() => openConfirm(r)}>
                             <CheckCircle2 className="w-3.5 h-3.5" /> Confirmar
                           </Button>
-                          <Button size="sm" variant="ghost" className="text-destructive gap-1.5" onClick={() => reject(r)}>
+                          <Button size="sm" variant="ghost" className="text-destructive gap-1.5 min-h-11 sm:min-h-9" onClick={() => reject(r)}>
                             <XCircle className="w-3.5 h-3.5" /> Rechazar
                           </Button>
                         </>
@@ -387,6 +379,13 @@ export function RegistrationsPanel() {
           </div>
         )}
       </Card>
+
+      <RegistrationDetailDialog
+        registration={viewing}
+        onClose={() => setViewingId(null)}
+        onConfirm={(row) => { setViewingId(null); openConfirm(row); }}
+        onReject={reject}
+      />
 
       <Dialog open={!!confirming} onOpenChange={(o) => !o && setConfirming(null)}>
         <DialogContent className="sm:max-w-md">
