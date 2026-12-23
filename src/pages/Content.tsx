@@ -76,8 +76,11 @@ const createMediaAsset = async (payload: {
   formData.append("category", payload.category);
   formData.append("premium", String(payload.premium));
   formData.append("video", payload.video);
+  // Sin timeout: un video de cientos de MB tarda bastante más que los 15 s
+  // por defecto del cliente y axios abortaba la subida a mitad de camino.
   const { data } = await api.post<MediaAsset>("/content/videos/", formData, {
     headers: { "Content-Type": undefined },
+    timeout: 0,
   });
   return data;
 };
