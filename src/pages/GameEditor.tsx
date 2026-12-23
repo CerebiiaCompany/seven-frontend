@@ -731,9 +731,20 @@ const GameEditor = () => {
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mb-3 sm:mb-4">
           <Button variant="outline" size="icon" onClick={undo} disabled={!past.length} title="Deshacer"><Undo2 className="w-4 h-4" /></Button>
           <Button variant="outline" size="icon" onClick={redo} disabled={!future.length} title="Rehacer"><Redo2 className="w-4 h-4" /></Button>
+          <Button variant="outline" size="icon" onClick={deleteSelected} disabled={!selectedId} title="Borrar seleccionado">
+            <Trash2 className="w-4 h-4" />
+          </Button>
+          <Button variant="outline" className="gap-1.5 sm:gap-2" onClick={clearAll} title="Limpiar todo">
+            <Eraser className="w-4 h-4" /> <span className="hidden sm:inline">Limpiar todo</span><span className="sm:hidden">Limpiar</span>
+          </Button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 lg:grid-rows-[auto_1fr] gap-3 sm:gap-4 lg:gap-x-6">
+          {/* Lápiz: arriba del panel derecho en escritorio; en pantallas chicas, donde
+              ese panel cae debajo de la cancha, queda justo encima de ella. */}
           <Button
             variant={drawingLine ? "default" : "outline"}
-            className="gap-1.5 sm:gap-2"
+            className="w-full h-auto min-h-10 whitespace-normal gap-1.5 sm:gap-2 lg:col-start-3 lg:row-start-1"
             onClick={() => { setDrawingLine((v) => !v); setLineDraft(null); setSelectedId(null); }}
           >
             <Pencil className="w-4 h-4" />
@@ -744,17 +755,9 @@ const GameEditor = () => {
               </>
             ) : "Línea"}
           </Button>
-          <Button variant="outline" size="icon" onClick={deleteSelected} disabled={!selectedId} title="Borrar seleccionado">
-            <Trash2 className="w-4 h-4" />
-          </Button>
-          <Button variant="outline" className="gap-1.5 sm:gap-2" onClick={clearAll} title="Limpiar todo">
-            <Eraser className="w-4 h-4" /> <span className="hidden sm:inline">Limpiar todo</span><span className="sm:hidden">Limpiar</span>
-          </Button>
-        </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 sm:gap-4 lg:gap-6">
           {/* Field */}
-          <div className="lg:col-span-2 rounded-2xl overflow-hidden relative" style={{ background: "#1a1a1a" }}>
+          <div className="lg:col-span-2 lg:col-start-1 lg:row-span-2 lg:row-start-1 rounded-2xl overflow-hidden relative" style={{ background: "#1a1a1a" }}>
             <div className="relative w-full" style={{ paddingBottom: "140%" }}>
               <div
                 ref={fieldRef}
@@ -879,7 +882,7 @@ const GameEditor = () => {
           </div>
 
           {/* Right panel */}
-          <div className="space-y-2 sm:space-y-3 lg:space-y-4">
+          <div className="lg:col-start-3 lg:row-start-2 space-y-2 sm:space-y-3 lg:space-y-4">
             {(selectedLine || drawingLine) && (
               <div className="glass-card-elevated p-2.5 sm:p-4 space-y-2 sm:space-y-3">
                 <div className="flex items-center justify-between">
