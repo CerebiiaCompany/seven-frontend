@@ -19,9 +19,10 @@ import { toast } from "@/hooks/use-toast";
 import { UserAvatar } from "@/components/UserAvatar";
 import { ProfessionalCardViewer } from "@/components/ProfessionalCardViewer";
 import { ExerciseDetailDialog } from "@/components/ExerciseDetailDialog";
+import { NewExerciseDialog } from "@/components/NewExerciseDialog";
 import { useAuth } from "@/contexts/AuthContext";
 import {
-  ApiExercise, EXERCISE_CATEGORIES, INTENSITIES, categoryLabel, intensityLabel, intensityColor,
+  ApiExercise, EXERCISE_CATEGORIES, categoryLabel, intensityLabel, intensityColor,
   PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor,
 } from "@/lib/exercises";
 
@@ -55,15 +56,6 @@ const methodologies = [
   { id: 4, name: "Competencia (Táctico)", phases: 4, category: "competencia_tactico", color: "hsl(var(--kpi-blue))", description: "Modelo de juego y competencia" },
 ];
 
-const emptyExerciseForm = (category: string = EXERCISE_CATEGORIES[0].value) => ({
-  name: "",
-  category,
-  intensity: INTENSITIES[0].value,
-  duration_minutes: "",
-  players: "",
-  description: "",
-});
-
 const Coaches = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -73,12 +65,7 @@ const Coaches = () => {
   // el entrenador las otras tres, el admin todas (misma regla que el backend).
   const allowedMethodologies = useMemo(() => allowedMethodologiesFor(user?.role), [user?.role]);
   const allowedExerciseCategories = EXERCISE_CATEGORIES.filter((c) => allowedMethodologies.includes(c.value));
-  // La metodología psicológica tiene una batería fija de 4 pruebas (TEP +
-  // habilidades cognitivas): no se crean ejercicios psicológicos (el backend
-  // lo rechaza), así que no se ofrece en "Nuevo Ejercicio".
-  const creatableExerciseCategories = allowedExerciseCategories.filter((c) => c.value !== PSYCHOLOGICAL_CATEGORY);
-  const canCreateExercises = creatableExerciseCategories.length > 0;
-  const defaultExerciseCategory = creatableExerciseCategories[0]?.value ?? EXERCISE_CATEGORIES[0].value;
+  const canCreateExercises = allowedMethodologies.length > 0;
   const [staff, setStaff] = useState<ApiCoach[]>([]);
   const [cardViewerId, setCardViewerId] = useState<string | null>(null);
   const cardViewerOwner = staff.find((s) => s.id === cardViewerId) ?? null;
@@ -88,8 +75,6 @@ const Coaches = () => {
   const [search, setSearch] = useState("");
   const [showNewMethodology, setShowNewMethodology] = useState(false);
   const [showNewExercise, setShowNewExercise] = useState(false);
-  const [exerciseForm, setExerciseForm] = useState(() => emptyExerciseForm(defaultExerciseCategory));
-  const [savingExercise, setSavingExercise] = useState(false);
   const [activeTab, setActiveTab] = useState("methodologies");
   const [showNewStaff, setShowNewStaff] = useState(false);
   const [staffForm, setStaffForm] = useState(emptyStaffForm);
@@ -158,35 +143,6 @@ const Coaches = () => {
     const text = `Bienvenido a Soccer Future.\n\nCorreo: ${staffCredentials.email}\nContraseña temporal: ${staffCredentials.password}\n\nInicia sesión y cambia tu contraseña cuando ingreses por primera vez.`;
     await navigator.clipboard.writeText(text);
     toast({ title: "Credenciales copiadas." });
-  };
-
-  const createExercise = async () => {
-    if (!exerciseForm.name.trim() || !exerciseForm.players.trim() || !exerciseForm.duration_minutes) {
-      toast({ title: "Completa nombre, duración y jugadores", variant: "destructive" });
-      return;
-    }
-    setSavingExercise(true);
-    try {
-      await api.post("/exercises/", {
-        name: exerciseForm.name.trim(),
-        category: exerciseForm.category,
-        intensity: exerciseForm.intensity,
-        duration_minutes: Number(exerciseForm.duration_minutes),
-        players: exerciseForm.players.trim(),
-        description: exerciseForm.description.trim(),
-      });
-      await loadExercises();
-      setShowNewExercise(false);
-      setExerciseForm(emptyExerciseForm(defaultExerciseCategory));
-      toast({ title: "Ejercicio creado" });
-    } catch (error) {
-      const detail = isAxiosError(error)
-        ? Object.values(error.response?.data?.error?.details ?? {})[0]?.[0]
-        : null;
-      toast({ title: typeof detail === "string" ? detail : "No se pudo crear el ejercicio", variant: "destructive" });
-    } finally {
-      setSavingExercise(false);
-    }
   };
 
   return (
@@ -392,78 +348,13 @@ const Coaches = () => {
         </DialogContent>
       </Dialog>
 
-      {/* New Exercise Dialog */}
-      <Dialog open={showNewExercise} onOpenChange={(open) => { setShowNewExercise(open); if (!open) setExerciseForm(emptyExerciseForm(defaultExerciseCategory)); }}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><Dumbbell className="w-5 h-5 text-primary" />Nuevo Ejercicio</DialogTitle>
-            <DialogDescription>Añade un ejercicio a tu biblioteca</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 pt-2">
-            <div>
-              <label className="text-xs font-medium text-foreground mb-1 block">Nombre</label>
-              <Input
-                placeholder="Ej: Rondo 5v3 con transición"
-                value={exerciseForm.name}
-                onChange={(e) => setExerciseForm((f) => ({ ...f, name: e.target.value }))}
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs font-medium text-foreground mb-1 block">Categoría</label>
-                <select
-                  className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
-                  value={exerciseForm.category}
-                  onChange={(e) => setExerciseForm((f) => ({ ...f, category: e.target.value }))}
-                >
-                  {creatableExerciseCategories.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-medium text-foreground mb-1 block">Intensidad</label>
-                <select
-                  className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
-                  value={exerciseForm.intensity}
-                  onChange={(e) => setExerciseForm((f) => ({ ...f, intensity: e.target.value }))}
-                >
-                  {INTENSITIES.map((i) => <option key={i.value} value={i.value}>{i.label}</option>)}
-                </select>
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs font-medium text-foreground mb-1 block">Duración (min)</label>
-                <Input
-                  type="number"
-                  placeholder="15"
-                  value={exerciseForm.duration_minutes}
-                  onChange={(e) => setExerciseForm((f) => ({ ...f, duration_minutes: e.target.value }))}
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-foreground mb-1 block">Jugadores</label>
-                <Input
-                  placeholder="6-8"
-                  value={exerciseForm.players}
-                  onChange={(e) => setExerciseForm((f) => ({ ...f, players: e.target.value }))}
-                />
-              </div>
-            </div>
-            <div>
-              <label className="text-xs font-medium text-foreground mb-1 block">Descripción</label>
-              <Textarea
-                placeholder="Describe el ejercicio..."
-                rows={3}
-                value={exerciseForm.description}
-                onChange={(e) => setExerciseForm((f) => ({ ...f, description: e.target.value }))}
-              />
-            </div>
-            <Button className="w-full gap-2" disabled={savingExercise} onClick={createExercise}>
-              <Plus className="w-4 h-4" />{savingExercise ? "Creando..." : "Crear Ejercicio"}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <NewExerciseDialog
+        open={showNewExercise}
+        onOpenChange={setShowNewExercise}
+        categories={allowedMethodologies}
+        exercises={exercises}
+        onCreated={loadExercises}
+      />
 
       {/* New Coach / Psychologist Dialog (solo admin) */}
       <Dialog open={showNewStaff} onOpenChange={(open) => { setShowNewStaff(open); if (!open) setStaffForm(emptyStaffForm); }}>

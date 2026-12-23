@@ -18,7 +18,7 @@ import { apiErrorMessage } from "@/lib/apiError";
 import { EvaluationCategory, fetchEvaluationCategories, isPlayerInCharge } from "@/lib/evaluationCategories";
 import { toast } from "@/hooks/use-toast";
 import {
-  PhysicalLevel, groupPillarAverages, physicalGroupScore, physicalLevel, physicalOverall, physicalTScore,
+  PhysicalLevel, groupPillarAverages, metricCounts, physicalGroupScore, physicalLevel, physicalOverall, physicalTScore,
 } from "@/lib/physicalScore";
 
 // ---------------------------------------------------------------------------
@@ -46,10 +46,14 @@ interface PhysicalTestMetricData {
   value: number | null;
   t_score: number | null;
   percentage: number | null;
+  /** false: no entra en el puntaje mientras el deportista no tenga puntaje en ella. */
+  counts_when_missing?: boolean;
 }
 
 interface PhysicalTestGroupData {
   name: string;
+  /** false: ninguna prueba del pilar cuenta aún para este deportista. */
+  counted?: boolean;
   weight: number;
   score: number;
   level: PhysicalLevel;
@@ -105,6 +109,17 @@ const TOOLTIP_STYLE = {
 
 const LevelBadge = ({ level, className = "" }: { level: PhysicalLevel; className?: string }) => (
   <Badge className={`border-0 hover:bg-transparent ${LEVEL_BADGE[level]} ${className}`}>{LEVEL_LABEL[level]}</Badge>
+);
+
+/** Puntaje y nivel de un pilar, o "Sin puntaje" si aún no cuenta para el deportista. */
+const PillarScore = ({ group }: { group: PhysicalTestGroupData }) => (
+  <span
+    className={`text-[11px] font-semibold px-2 py-0.5 rounded-full flex-shrink-0 ${
+      group.counted === false ? "text-muted-foreground bg-muted" : LEVEL_BADGE[group.level]
+    }`}
+  >
+    {group.counted === false ? "Sin puntaje" : `${group.score}% · ${LEVEL_LABEL[group.level]}`}
+  </span>
 );
 
 const playerLabel = (p: PlayerOption) => (p.category ? `${p.full_name} · ${p.category.name}` : p.full_name);
@@ -261,12 +276,16 @@ const EvaluarTab = ({
       if (!groupDirty) return { ...g, metrics };
       anyDirty = true;
       const score = physicalGroupScore(metrics);
-      return { ...g, metrics, score, level: physicalLevel(score) };
+      return { ...g, metrics, score: score ?? 0, counted: score !== null, level: physicalLevel(score ?? 0) };
     });
-    const overall = anyDirty
-      ? (() => { const pct = physicalOverall(groups.map((g) => g.score)); return { percentage: pct, level: physicalLevel(pct) }; })()
-      : evaluation.overall;
-    return { groups, overall, dirty: anyDirty };
+    if (!anyDirty) return { groups, overall: evaluation.overall, dirty: false };
+    const counted = groups.filter((g) => g.counted !== false);
+    const pct = physicalOverall(counted.map((g) => g.score));
+    return {
+      groups: groups.map((g) => ({ ...g, weight: g.counted === false ? 0 : Math.round(1000 / counted.length) / 10 })),
+      overall: { percentage: pct, level: physicalLevel(pct) },
+      dirty: true,
+    };
   }, [evaluation, values, samples]);
 
   const saveEvaluation = async () => {
@@ -362,9 +381,7 @@ const EvaluarTab = ({
                       <h3 className="font-display font-semibold text-foreground">{g.name}</h3>
                       <span className="text-[11px] text-muted-foreground">Ponderación {g.weight}%</span>
                     </div>
-                    <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full flex-shrink-0 ${LEVEL_BADGE[g.level]}`}>
-                      {g.score}% · {LEVEL_LABEL[g.level]}
-                    </span>
+                    <PillarScore group={g} />
                   </div>
                   <div className="space-y-2">
                     {g.metrics.map((m) => {
@@ -372,9 +389,10 @@ const EvaluarTab = ({
                       return (
                         <div key={m.exercise_id} className="grid grid-cols-[1fr_110px_70px] sm:grid-cols-[1fr_130px_80px_80px] items-center gap-2">
                           <div className="min-w-0">
-                            <p className="text-sm text-foreground truncate">{m.name}</p>
+                            <p className="text-sm text-foreground break-words">{m.name}</p>
                             <p className="text-[11px] text-muted-foreground">
                               Peso {m.weight} % · {m.higher_is_better ? "mayor es mejor" : "menor es mejor"}
+                              {!metricCounts(m) && " · aún no cuenta"}
                             </p>
                           </div>
                           <div className="relative">
@@ -383,7 +401,9 @@ const EvaluarTab = ({
                               step="0.01"
                               inputMode="decimal"
                               placeholder={m.unit}
-                              className={raw ? "pr-10" : ""}
+                              aria-label={`${m.name} (${m.unit})`}
+                              // La unidad (hasta 10 caracteres) va dentro del campo.
+                              style={raw ? { paddingRight: `${Math.max(2.5, 1.1 + m.unit.length * 0.42)}rem` } : undefined}
                               value={raw}
                               onChange={(e) => setValues((v) => ({ ...v, [m.exercise_id]: e.target.value }))}
                             />
@@ -413,7 +433,8 @@ const EvaluarTab = ({
               Fórmula: T = 50 + 10 × (valor − media) / DE de los valores registrados en la categoría del deportista
               (invertida en pruebas donde menor es mejor). El % es el percentil de ese T en la curva normal; se calcula
               cuando la categoría tiene al menos 2 registros en la prueba. Cada pilar es el promedio ponderado de sus
-              pruebas y el resultado general el promedio de los pilares.
+              pruebas y el resultado general el promedio de los pilares. Las pruebas creadas por el club cuentan cuando el
+              deportista ya tiene puntaje en ellas.
             </p>
           </div>
 
@@ -526,18 +547,17 @@ const IndividualTab = ({
                       <h3 className="font-display font-semibold text-foreground">{g.name}</h3>
                       <span className="text-[11px] text-muted-foreground">Ponderación {g.weight}%</span>
                     </div>
-                    <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full flex-shrink-0 ${LEVEL_BADGE[g.level]}`}>
-                      {g.score}% · {LEVEL_LABEL[g.level]}
-                    </span>
+                    <PillarScore group={g} />
                   </div>
                   <div className="space-y-3">
                     {g.metrics.map((m) => (
                       <div key={m.exercise_id} className="space-y-1">
                         <div className="flex items-center justify-between gap-3">
                           <div className="min-w-0">
-                            <p className="text-sm text-foreground truncate">{m.name}</p>
+                            <p className="text-sm text-foreground break-words">{m.name}</p>
                             <p className="text-[11px] text-muted-foreground">
                               {m.value !== null ? `${m.value} ${m.unit}` : "Sin registro"} · Peso {m.weight} %
+                              {!metricCounts(m) && " · aún no cuenta"}
                             </p>
                           </div>
                           <div className="flex items-center gap-3 flex-shrink-0 text-right">

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupPillarAverages, physicalTScore } from "@/lib/physicalScore";
+import { groupPillarAverages, physicalGroupScore, physicalTScore } from "@/lib/physicalScore";
 
 const row = (Fuerza: number | null, Velocidad: number | null) => ({
   groups: [
@@ -24,4 +24,22 @@ it("el promedio de una categoría completa contra sí misma es 50, sea rápida o
     expect(pcts[0]).toBeGreaterThan(pcts[3]); // menos segundos = mejor
     expect(pcts.reduce((a, b) => a + b, 0) / pcts.length).toBeCloseTo(50, 1);
   }
+});
+
+describe("physicalGroupScore", () => {
+  const seeded = [{ weight: 50, percentage: 80, counts_when_missing: true }, { weight: 50, percentage: null, counts_when_missing: true }];
+
+  it("una prueba sembrada sin puntaje cuenta 0", () => {
+    expect(physicalGroupScore(seeded)).toBe(40);
+  });
+
+  it("una prueba nueva no cuenta hasta que el deportista tenga puntaje", () => {
+    const rescaled = seeded.map((m) => ({ ...m, weight: 40 }));
+    expect(physicalGroupScore([...rescaled, { weight: 20, percentage: null, counts_when_missing: false }])).toBe(40);
+    expect(physicalGroupScore([...rescaled, { weight: 20, percentage: 100, counts_when_missing: false }])).toBe(52);
+  });
+
+  it("sin pruebas que cuenten no hay puntaje", () => {
+    expect(physicalGroupScore([{ weight: 100, percentage: null, counts_when_missing: false }])).toBeNull();
+  });
 });

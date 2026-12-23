@@ -9,8 +9,10 @@
 //   cuando "menor es mejor"). Con DE = 0 → T 50 / 50 %.
 // - % = percentil de z en la distribución normal (0–100).
 // - Se necesitan al menos 2 valores en la categoría (incluido el propio).
-// - Pilar = promedio ponderado (peso de cada prueba) de sus %.
-// - General = promedio simple de los pilares. Nivel: ≤50 Bajo, ≤80 Medio, >80 Alto.
+// - Pilar = promedio ponderado (peso de cada prueba) de sus %. Sin puntaje
+//   cuenta 0, salvo las creadas desde la app (`counts_when_missing: false`),
+//   que no entran hasta que el deportista tenga puntaje en ellas.
+// - General = promedio simple de los pilares donde cuenta alguna prueba. Nivel: ≤50 Bajo, ≤80 Medio, >80 Alto.
 
 export type PhysicalLevel = "bajo" | "medio" | "alto";
 
@@ -46,11 +48,17 @@ export const physicalTScore = (
   return { t_score: round1(50 + 10 * z), percentage: round1(Math.max(0, Math.min(100, percentage))) };
 };
 
-/** Puntaje de un pilar: promedio ponderado de los % de sus pruebas (sin valor cuenta 0). */
-export const physicalGroupScore = (metrics: { weight: number; percentage: number | null }[]) => {
-  const totalWeight = metrics.reduce((a, m) => a + m.weight, 0);
-  if (!totalWeight) return 0;
-  return round1(metrics.reduce((a, m) => a + (m.percentage ?? 0) * m.weight, 0) / totalWeight);
+interface ScoredMetric { weight: number; percentage: number | null; counts_when_missing?: boolean }
+
+/** ¿La prueba entra en el puntaje del deportista? */
+export const metricCounts = (m: ScoredMetric) => m.percentage !== null || m.counts_when_missing !== false;
+
+/** Puntaje de un pilar: promedio ponderado de los % de las pruebas que cuentan, o null si no cuenta ninguna. */
+export const physicalGroupScore = (metrics: ScoredMetric[]): number | null => {
+  const counted = metrics.filter(metricCounts);
+  const totalWeight = counted.reduce((a, m) => a + m.weight, 0);
+  if (!totalWeight) return null;
+  return round1(counted.reduce((a, m) => a + (m.percentage ?? 0) * m.weight, 0) / totalWeight);
 };
 
 /** Resultado general: promedio simple entre pilares. */

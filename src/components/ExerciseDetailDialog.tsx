@@ -18,11 +18,25 @@ const formatDate = (iso?: string) => {
     : date.toLocaleDateString("es-CO", { day: "numeric", month: "long", year: "numeric" });
 };
 
+/** Configuración de la prueba en una línea, o null si el ejercicio se califica de 1 a 10. */
+const describeEvaluation = (exercise: ApiExercise | null) => {
+  const physical = exercise?.physical_test;
+  if (physical) {
+    return `${physical.group} · en ${physical.unit} · ${physical.higher_is_better ? "mayor es mejor" : "menor es mejor"} · peso ${physical.weight} %`;
+  }
+  const psychological = exercise?.psychological_test;
+  if (!psychological) return null;
+  return psychological.kind === "tep"
+    ? `${psychological.group} · de 1 a 10: ${psychological.variables.join(", ")}`
+    : `${psychological.group} · puntaje de 0 a 100 %`;
+};
+
 /** Detalle ("Ver más info") de un ejercicio de la biblioteca. */
 export const ExerciseDetailDialog = ({ exercise, onOpenChange, onGoToMethodology }: ExerciseDetailDialogProps) => {
   const color = exercise ? categoryColor(exercise.category) : "hsl(var(--primary))";
   const createdAt = formatDate(exercise?.created_at);
   const description = exercise?.description?.trim();
+  const evaluation = describeEvaluation(exercise);
 
   const stats = exercise
     ? [
@@ -65,6 +79,13 @@ export const ExerciseDetailDialog = ({ exercise, onOpenChange, onGoToMethodology
                 </div>
               ))}
             </dl>
+
+            {evaluation && (
+              <section className="pt-1">
+                <h3 className="text-xs font-semibold text-foreground mb-1.5">Cómo se evalúa</h3>
+                <p className="text-sm text-muted-foreground break-words">{evaluation}</p>
+              </section>
+            )}
 
             <section className="pt-1">
               <h3 className="text-xs font-semibold text-foreground mb-1.5">Descripción</h3>

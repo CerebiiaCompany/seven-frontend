@@ -18,13 +18,14 @@ import api from "@/lib/api";
 import { toast } from "@/hooks/use-toast";
 
 /**
- * Batería psicológica fija (`/api/v1/psychological-tests/`). Los resultados
+ * Batería psicológica (`/api/v1/psychological-tests/`). Los resultados
  * son confidenciales: solo el psicólogo (de todos los deportistas) y el
  * propio deportista (los suyos, `GET me/` → `MyPsychologicalEvaluation`);
- * el backend responde 403 a admin, auxiliar y entrenador:
- * - Fortaleza mental (TEP): 9 variables de 1 a 10 → promedio × 10 = %.
- * - Habilidades cognitivas: Percepción visual, Reacción visual, Atención y
- *   concentración, cada una un % directo de 0 a 100.
+ * el backend responde 403 a admin, auxiliar y entrenador.
+ *
+ * Cada prueba (las sembradas y las creadas en "Nuevo ejercicio") es de uno de
+ * dos tipos: `tep`, variables de 1 a 10 → promedio × 10 = %; o `percentage`,
+ * un % directo de 0 a 100. Puede haber varias de cada tipo.
  */
 
 export interface PsychResult {
@@ -77,7 +78,7 @@ const apiErrorMessage = (error: unknown, fallback: string) => {
   return fallback;
 };
 
-/** Promedio × 10 de la TEP mientras se escribe; `null` si falta alguna variable o hay valores fuera de 1-10. */
+/** Promedio × 10 de las variables mientras se escribe; `null` si falta alguna variable o hay valores fuera de 1-10. */
 const tepPreview = (raw: string[], expected: number): number | null => {
   if (raw.length !== expected || raw.some((v) => v === "")) return null;
   const nums = raw.map(Number);
@@ -141,7 +142,7 @@ const HistoryList = ({
   );
 };
 
-/** Etiquetas cortas para los ejes del radar (los nombres completos no caben a 320–375px). */
+/** Etiquetas cortas de las pruebas sembradas para los ejes del radar (los nombres completos no caben a 320–375px). */
 const SHORT_LABEL: Record<string, string> = {
   "Fortaleza mental (TEP)": "Fortaleza mental",
   "Percepción visual": "Percepción",
@@ -154,7 +155,7 @@ const formatShortDate = (iso: string) =>
 
 const TOOLTIP_CLASS = "rounded-lg border border-border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground shadow-md";
 
-interface RadarPoint { attr: string; name: string; value: number; evaluated: boolean }
+interface RadarPoint { name: string; value: number; evaluated: boolean }
 
 const RadarTooltip = ({ active, payload }: { active?: boolean; payload?: { payload: RadarPoint }[] }) => {
   if (!active || !payload?.length) return null;
@@ -194,7 +195,6 @@ const PsychCharts = ({ tests, plain = false }: { tests: PsychTest[]; plain?: boo
   const current = withHistory.find((t) => t.exercise_id === selected) ?? withHistory[0] ?? null;
 
   const radarData: RadarPoint[] = tests.map((t) => ({
-    attr: SHORT_LABEL[t.name] ?? t.name,
     name: t.name,
     value: t.latest?.percentage ?? 0,
     evaluated: !!t.latest,
@@ -218,6 +218,9 @@ const PsychCharts = ({ tests, plain = false }: { tests: PsychTest[]; plain?: boo
     );
   }
 
+  // Los nombres de las pruebas creadas por el club pueden ser largos y se
+  // recortarían junto al radar: se numeran los ejes y van completos en una lista.
+  const numbered = tests.some((t) => !SHORT_LABEL[t.name]);
   const average = Math.round(
     (evaluated.reduce((sum, t) => sum + (t.latest?.percentage ?? 0), 0) / evaluated.length) * 10,
   ) / 10;
@@ -233,12 +236,23 @@ const PsychCharts = ({ tests, plain = false }: { tests: PsychTest[]; plain?: boo
         <ResponsiveContainer width="100%" height={220}>
           <RadarChart data={radarData} outerRadius="70%">
             <PolarGrid stroke="hsl(var(--border))" />
-            <PolarAngleAxis dataKey="attr" tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }} />
+            <PolarAngleAxis
+              dataKey="name"
+              tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
+              tickFormatter={(name: string, i: number) => (numbered ? String(i + 1) : SHORT_LABEL[name])}
+            />
             <PolarRadiusAxis angle={90} domain={[0, 100]} tick={{ fontSize: 9, fill: "hsl(var(--muted-foreground))" }} />
             <Radar dataKey="value" stroke="hsl(var(--primary))" fill="hsl(var(--primary))" fillOpacity={0.25} strokeWidth={2} />
             <Tooltip content={<RadarTooltip />} />
           </RadarChart>
         </ResponsiveContainer>
+        {numbered && (
+          <ol className="mt-3 grid grid-cols-1 gap-1 text-[11px] text-muted-foreground list-decimal list-inside">
+            {radarData.map((d) => (
+              <li key={d.name}>{d.name}: <span className="font-semibold text-foreground">{d.evaluated ? formatPercent(d.value) : "sin evaluar"}</span></li>
+            ))}
+          </ol>
+        )}
       </div>
 
       {current && (
@@ -301,7 +315,7 @@ const PsychCharts = ({ tests, plain = false }: { tests: PsychTest[]; plain?: boo
 
 /**
  * Pantalla de la metodología psicológica: elegir deportista, registrar una
- * evaluación nueva (TEP y/o habilidades cognitivas) y ver su último % e
+ * evaluación nueva (una o varias pruebas) y ver su último % e
  * historial por prueba.
  */
 export const PsychologicalTestPanel = ({
@@ -316,7 +330,8 @@ export const PsychologicalTestPanel = ({
   const [evaluation, setEvaluation] = useState<PsychEvaluation | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [tepValues, setTepValues] = useState<string[]>([]);
+  // Calificaciones por prueba (exercise_id): puede haber varias con variables.
+  const [tepValues, setTepValues] = useState<Record<string, string[]>>({});
   const [percentages, setPercentages] = useState<Record<string, string>>({});
   const [pendingDelete, setPendingDelete] = useState<PsychResult | null>(null);
   const [completion, setCompletion] = useState<{ total: number; players: Record<string, number> }>({
@@ -342,8 +357,9 @@ export const PsychologicalTestPanel = ({
   useEffect(() => { loadCompletion(); }, [loadCompletion]);
 
   const resetForm = (data: PsychEvaluation) => {
-    const tep = data.tests.find((t) => t.kind === "tep");
-    setTepValues(tep ? tep.variables.map(() => "") : []);
+    setTepValues(Object.fromEntries(
+      data.tests.filter((t) => t.kind === "tep").map((t) => [t.exercise_id, t.variables.map(() => "")]),
+    ));
     setPercentages({});
   };
 
@@ -368,13 +384,13 @@ export const PsychologicalTestPanel = ({
     const entries: { exercise_id: string; values?: number[]; percentage?: number }[] = [];
     for (const test of evaluation.tests) {
       if (test.kind === "tep") {
-        const filled = tepValues.filter((v) => v !== "").length;
-        if (filled === 0) continue;
-        if (tepPreview(tepValues, test.variables.length) === null) {
-          toast({ title: `${test.name}: califica las ${test.variables.length} variables con valores de 1 a 10`, variant: "destructive" });
+        const values = tepValues[test.exercise_id] ?? [];
+        if (values.every((v) => v === "")) continue;
+        if (tepPreview(values, test.variables.length) === null) {
+          toast({ title: `${test.name}: califica todas las variables con valores enteros de 1 a 10`, variant: "destructive" });
           return;
         }
-        entries.push({ exercise_id: test.exercise_id, values: tepValues.map(Number) });
+        entries.push({ exercise_id: test.exercise_id, values: values.map(Number) });
       } else {
         const raw = percentages[test.exercise_id] ?? "";
         if (raw === "") continue;
@@ -470,16 +486,16 @@ export const PsychologicalTestPanel = ({
                 <div className={`grid grid-cols-1 gap-4 ${group.tests.length > 1 ? "md:grid-cols-2 2xl:grid-cols-3" : ""}`}>
                   {group.tests.map((test) => {
                     const Icon = TEST_ICONS[test.name] ?? Brain;
-                    const preview = test.kind === "tep" ? tepPreview(tepValues, test.variables.length) : null;
+                    const preview = test.kind === "tep" ? tepPreview(tepValues[test.exercise_id] ?? [], test.variables.length) : null;
                     return (
                       <div key={test.exercise_id} className="glass-card p-5 space-y-4">
                         <div className="flex items-start gap-2">
                           <Icon className="w-4 h-4 text-primary mt-0.5 flex-shrink-0" />
                           <div className="min-w-0">
-                            <h3 className="font-semibold text-sm text-foreground">{test.name}</h3>
+                            <h3 className="font-semibold text-sm text-foreground break-words">{test.name}</h3>
                             <p className="text-[11px] text-muted-foreground">
                               {test.kind === "tep"
-                                ? `${test.variables.length} variables de 1 a 10 · resultado = promedio × 10`
+                                ? `${test.variables.length} ${test.variables.length === 1 ? "variable" : "variables"} de 1 a 10 · resultado = promedio × 10`
                                 : "Puntaje directo de 0 a 100%"}
                             </p>
                           </div>
@@ -490,13 +506,13 @@ export const PsychologicalTestPanel = ({
                         {test.kind === "tep" ? (
                           <div className="space-y-2">
                             <p className="text-[11px] font-medium text-muted-foreground">Nueva evaluación</p>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                            <div className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-2">
                               {test.variables.map((variable, idx) => (
                                 <label
                                   key={`${variable}-${idx}`}
                                   className="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5"
                                 >
-                                  <span className="text-xs text-foreground truncate" title={variable}>{variable}</span>
+                                  <span className="text-xs text-foreground min-w-0 break-words">{variable}</span>
                                   <Input
                                     type="number"
                                     inputMode="numeric"
@@ -504,12 +520,15 @@ export const PsychologicalTestPanel = ({
                                     max={10}
                                     step={1}
                                     placeholder="1-10"
-                                    aria-label={variable}
+                                    aria-label={`${test.name}: ${variable}`}
                                     className="w-16 h-8 text-center flex-shrink-0"
-                                    value={tepValues[idx] ?? ""}
+                                    value={tepValues[test.exercise_id]?.[idx] ?? ""}
                                     onChange={(e) => {
                                       const value = e.target.value;
-                                      setTepValues((prev) => prev.map((v, i) => (i === idx ? value : v)));
+                                      setTepValues((prev) => ({
+                                        ...prev,
+                                        [test.exercise_id]: test.variables.map((_, i) => (i === idx ? value : prev[test.exercise_id]?.[i] ?? "")),
+                                      }));
                                     }}
                                   />
                                 </label>
@@ -654,7 +673,7 @@ export const PsychologicalConfidentialNotice = () => (
 /**
  * "Mi evaluación psicológica" en el Portal Futbolista: los resultados del
  * propio deportista (`GET /psychological-tests/me/`), con el último % de
- * cada prueba, las variables de la TEP más reciente y los gráficos.
+ * cada prueba, las variables de la última evaluación de cada una y los gráficos.
  */
 export const MyPsychologicalEvaluation = () => {
   const [evaluation, setEvaluation] = useState<PsychEvaluation | null>(null);
@@ -670,7 +689,7 @@ export const MyPsychologicalEvaluation = () => {
   }, []);
 
   const evaluated = evaluation?.tests.filter((t) => t.latest) ?? [];
-  const tep = evaluated.find((t) => t.kind === "tep" && (t.latest?.values.length ?? 0) > 0) ?? null;
+  const withVariables = evaluated.filter((t) => t.kind === "tep" && (t.latest?.values.length ?? 0) > 0);
 
   return (
     <div className="space-y-4">
@@ -701,20 +720,20 @@ export const MyPsychologicalEvaluation = () => {
               </div>
             ))}
           </div>
-          {tep?.latest && (
-            <div className="rounded-lg border p-4">
-              <p className="text-sm font-medium text-foreground">{tep.name}: variables de la última evaluación</p>
+          {withVariables.map((test) => (
+            <div key={test.exercise_id} className="rounded-lg border p-4">
+              <p className="text-sm font-medium text-foreground">{test.name}: variables de la última evaluación</p>
               <p className="text-[11px] text-muted-foreground mb-3">Cada variable va de 1 a 10</p>
               <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2">
-                {tep.variables.map((name, i) => (
-                  <li key={name} className="flex items-center justify-between gap-2 text-xs">
-                    <span className="text-muted-foreground min-w-0">{name}</span>
-                    <span className="font-semibold text-foreground flex-shrink-0">{tep.latest?.values[i] ?? "—"}</span>
+                {test.variables.map((name, i) => (
+                  <li key={i} className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-muted-foreground min-w-0 break-words">{name}</span>
+                    <span className="font-semibold text-foreground flex-shrink-0">{test.latest?.values[i] ?? "—"}</span>
                   </li>
                 ))}
               </ul>
             </div>
-          )}
+          ))}
           <PsychCharts tests={evaluation.tests} plain />
         </>
       )}

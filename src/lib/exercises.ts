@@ -7,6 +7,9 @@ export interface ApiExercise {
   players: string;
   description: string;
   created_at?: string;
+  /** Cómo se evalúa la prueba; null si el ejercicio no es una prueba física/psicológica. */
+  physical_test?: { group: string; unit: string; higher_is_better: boolean; weight: number } | null;
+  psychological_test?: { kind: "tep" | "percentage"; group: string; variables: string[] } | null;
 }
 
 // Las 4 áreas de metodología del club — deben coincidir con `Exercise.Category` en el backend.
@@ -23,6 +26,7 @@ export const INTENSITIES = [
   { value: "alta", label: "Alta" },
 ];
 
+export const PHYSICAL_CATEGORY = "fisico";
 export const PSYCHOLOGICAL_CATEGORY = "psicologico";
 
 /**
