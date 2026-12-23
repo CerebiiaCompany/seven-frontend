@@ -86,7 +86,7 @@ export async function deleteForm(id: string): Promise<void> {
 
 export async function listSubmissions(formId?: string): Promise<Submission[]> {
   const { data } = await api.get<Paginated<Submission>>("/form-submissions/", {
-    params: { page_size: 200, ...(formId ? { form: formId } : {}) },
+    params: { page_size: 500, ...(formId ? { form: formId } : {}) },
   });
   return data.results;
 }

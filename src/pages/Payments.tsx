@@ -239,12 +239,18 @@ const enrollmentBadge = (active: boolean) =>
 // Componente principal
 // ---------------------------------------------------------------------------
 
+const NO_PLAYERS: ApiPlayer[] = [];
+const NO_PAYMENTS: Payment[] = [];
+
 export default function Payments() {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
   // ---- datos del backend ----
-  const [players, setPlayers] = useState<ApiPlayer[]>([]);
-  const [payments, setPayments] = useState<Payment[]>([]);
+  // `null` hasta que cargan completos: con una lista a medias, los totales y la mora serían falsos
+  const [loadedPlayers, setPlayers] = useState<ApiPlayer[] | null>(null);
+  const [loadedPayments, setPayments] = useState<Payment[] | null>(null);
+  const players = loadedPlayers ?? NO_PLAYERS;
+  const payments = loadedPayments ?? NO_PAYMENTS;
   const [loadingPlayers, setLoadingPlayers] = useState(true);
   const [loadingPayments, setLoadingPayments] = useState(true);
 
@@ -281,20 +287,13 @@ export default function Payments() {
   const [voidingId, setVoidingId] = useState<string | null>(null);
 
   // ---- carga inicial ----
-  useEffect(() => {
-    api.get<{ results?: ApiPlayer[]; data?: ApiPlayer[] } | ApiPlayer[]>(
-      "/players/?status=confirmed&page_size=200",
-    )
-      .then((res) => {
-        const raw = res.data;
-        const list = Array.isArray(raw)
-          ? raw
-          : (raw as { results?: ApiPlayer[] }).results ?? [];
-        setPlayers(list);
-      })
+  const loadPlayers = useCallback(() =>
+    fetchAllPages<ApiPlayer>("/players/", { status: "confirmed" })
+      .then(setPlayers)
       .catch(() => toast.error("No se pudieron cargar los deportistas"))
-      .finally(() => setLoadingPlayers(false));
-  }, []);
+      .finally(() => setLoadingPlayers(false)), []);
+
+  useEffect(() => { loadPlayers(); }, [loadPlayers]);
 
   const loadPayments = useCallback(() =>
     fetchAllPages<Payment>("/payments/")
@@ -414,7 +413,7 @@ export default function Payments() {
         amount_in_cents: Number(customForm.amount) * 100,
         notes: customForm.notes.trim(),
       });
-      setPayments((prev) => [data, ...prev]);
+      setPayments((prev) => prev && [data, ...prev]);
       toastSentCharge(data, "Cobro creado, pero no se pudo notificar");
       setCustomOpen(false);
       setCustomForm({ playerId: "", concept: "", amount: "", notes: "" });
@@ -645,6 +644,12 @@ export default function Payments() {
 
   // ---- loading state ----
   const loading = loadingPlayers || loadingPayments;
+  const ready = !loading && loadedPlayers !== null && loadedPayments !== null;
+
+  const retryLoad = () => {
+    if (!loadedPlayers) { setLoadingPlayers(true); loadPlayers(); }
+    if (!loadedPayments) { setLoadingPayments(true); loadPayments(); }
+  };
 
   // ---- barra de filtros ----
   const filtersBar = (
@@ -707,10 +712,10 @@ export default function Payments() {
             <p className="text-muted-foreground mt-1">Membresías, matrículas y cobros personalizados · Wompi, efectivo o transferencia</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" className="gap-2" onClick={() => setManualPickerOpen(true)}>
+            <Button variant="outline" className="gap-2" disabled={!ready} onClick={() => setManualPickerOpen(true)}>
               <Banknote className="w-4 h-4" /> Registrar pago
             </Button>
-            <Button className="gap-2" onClick={() => setCustomOpen(true)}>
+            <Button className="gap-2" disabled={!ready} onClick={() => setCustomOpen(true)}>
               <Plus className="w-4 h-4" /> Cobro personalizado
             </Button>
           </div>
@@ -724,7 +729,18 @@ export default function Payments() {
           </div>
         )}
 
-        {!loading && (
+        {!loading && !ready && (
+          <Card role="alert" className="flex flex-col items-center gap-3 p-8 text-center">
+            <AlertTriangle className="w-5 h-5 text-destructive" />
+            <div>
+              <p className="font-semibold">No se pudieron cargar todos los datos de Pagos</p>
+              <p className="text-sm text-muted-foreground">No mostramos cifras incompletas.</p>
+            </div>
+            <Button variant="outline" onClick={retryLoad}>Reintentar</Button>
+          </Card>
+        )}
+
+        {ready && (
           <>
             {/* KPIs */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
