@@ -135,7 +135,7 @@ interface PaymentStatusDto {
 
 type PaymentMethod = "wompi" | "cash" | "transfer";
 
-const METHOD_LABEL: Record<PaymentMethod, string> = { wompi: "Wompi", cash: "Efectivo", transfer: "Transferencia" };
+const METHOD_LABEL: Record<PaymentMethod, string> = { wompi: "Pago en línea", cash: "Efectivo", transfer: "Transferencia" };
 
 /** Cobro propio (GET /payments/me/) para el historial */
 interface OwnPaymentDto {
@@ -297,10 +297,10 @@ export default function Family() {
         .then(({ data }) => {
           if (data.status === "approved") {
             setWompiReturn(null);
-            toast({ title: "¡Pago aprobado!", description: "Tu pago con Wompi quedó registrado." });
+            toast({ title: "¡Pago aprobado!", description: "Tu pago quedó registrado." });
           } else if (data.status === "pending") {
             setWompiReturn("pending");
-            toast({ title: "Pago en proceso", description: "Wompi aún no confirma la transacción." });
+            toast({ title: "Pago en proceso", description: "Aún no se confirma la transacción." });
           } else {
             setWompiReturn("failed");
             toast({ title: "El pago no fue aprobado", description: "Puedes intentarlo de nuevo.", variant: "destructive" });
@@ -334,7 +334,7 @@ export default function Family() {
       );
       if (tab) {
         tab.location.href = data.checkout_url;
-        toast({ title: "Se abrió Wompi en una nueva pestaña", description: "El pago se confirma automáticamente." });
+        toast({ title: "Se abrió el pago en una nueva pestaña", description: "El pago se confirma automáticamente." });
       } else {
         window.location.href = data.checkout_url;
       }
@@ -780,17 +780,17 @@ export default function Family() {
                 <p className="text-2xl font-display font-bold">{moneyFromCents(pendingEnrollment.amount_in_cents)}</p>
                 <p className={cn("text-xs", pendingEnrollment.status === "pending" ? "text-muted-foreground" : "text-destructive")}>
                   {pendingEnrollment.in_progress
-                    ? "Pago en proceso: Wompi aún no lo confirma."
+                    ? "Pago en proceso: aún no se ha confirmado."
                     : pendingEnrollment.status === "pending"
                       ? "Págala en línea, o en efectivo o por transferencia con el club."
-                      : "Wompi no aprobó el pago. Puedes intentarlo de nuevo o pagar con el club."}
+                      : "El pago no fue aprobado. Puedes intentarlo de nuevo o pagar con el club."}
                 </p>
               </div>
             </div>
             {!pendingEnrollment.in_progress && (
               <Button className="gap-2" onClick={() => payWithWompi("enrollment")} disabled={!!payingWompi}>
                 {payingWompi === "enrollment" ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-4 h-4" />}
-                Pagar con Wompi
+                Pagar
               </Button>
             )}
           </Card>
@@ -1052,9 +1052,9 @@ export default function Family() {
                         {wompiReturn === "verifying" ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           : wompiReturn === "failed" ? <AlertTriangle className="w-3.5 h-3.5" />
                           : <Clock className="w-3.5 h-3.5" />}
-                        {wompiReturn === "verifying" ? "Verificando tu pago con Wompi..."
-                          : wompiReturn === "failed" ? "Wompi no aprobó el pago. Puedes intentarlo de nuevo."
-                          : "Pago en proceso: Wompi aún no lo confirma."}
+                        {wompiReturn === "verifying" ? "Verificando tu pago..."
+                          : wompiReturn === "failed" ? "El pago no fue aprobado. Puedes intentarlo de nuevo."
+                          : "Pago en proceso: aún no se ha confirmado."}
                       </p>
                     )}
                     {paymentStatus.state !== "al_dia" && paymentStatus.amount_due_in_cents > 0 && (
@@ -1066,7 +1066,7 @@ export default function Family() {
                         disabled={!!payingWompi}
                       >
                         {payingWompi === "monthly" ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-4 h-4" />}
-                        Pagar con Wompi
+                        Pagar
                       </Button>
                     )}
                   </>
