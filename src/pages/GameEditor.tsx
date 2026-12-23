@@ -517,6 +517,13 @@ const GameEditor = () => {
     setLineDraft({ x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y });
   };
 
+  // Sin esto cada trazo también selecciona texto de la página, y el siguiente que
+  // empieza sobre esa selección lo toma el navegador como arrastre nativo: cursor
+  // de prohibido y `pointercancel`, o sea, el lápiz deja de dibujar.
+  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (drawingLine) e.preventDefault();
+  };
+
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!drawingLine || !lineDraft) return;
     const pt = pointFromEvent(e);
@@ -761,6 +768,8 @@ const GameEditor = () => {
             <div className="relative w-full" style={{ paddingBottom: "140%" }}>
               <div
                 ref={fieldRef}
+                data-testid="game-field"
+                onMouseDown={handleMouseDown}
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
