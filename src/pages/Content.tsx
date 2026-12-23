@@ -103,6 +103,10 @@ const createMediaAsset = async (
   return data;
 };
 
+const registerView = async (id: string) => {
+  await api.post(`/content/videos/${id}/view/`);
+};
+
 const deleteMediaAsset = async (id: string) => {
   await api.delete(`/content/videos/${id}/`);
 };
@@ -246,6 +250,9 @@ export default function Content() {
 
   const [selectedItem, setSelectedItem] = useState<MediaAsset | null>(null);
   const [playingItem, setPlayingItem] = useState<MediaAsset | null>(null);
+  // Reproductor cuya vista ya se contó. Cada apertura monta un <video> nuevo, así
+  // que pausar, adelantar o el buffering (que repiten `playing`) no suman otra.
+  const countedPlayer = useRef<HTMLVideoElement | null>(null);
   const [deletingItem, setDeletingItem] = useState<MediaAsset | null>(null);
 
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -342,6 +349,14 @@ export default function Content() {
       uploadController.current = null;
       setUpload(null);
     }
+  };
+
+  const handlePlaying = (player: HTMLVideoElement, id: string) => {
+    // El staff reproduce para revisar: contarlo inflaría el dato.
+    if (user?.role !== "player" || countedPlayer.current === player) return;
+    countedPlayer.current = player;
+    // En segundo plano: si falla, el video sigue sin molestar al jugador.
+    registerView(id).catch(() => {});
   };
 
   const handleDelete = async (id: string) => {
@@ -615,6 +630,7 @@ export default function Content() {
                 // Sin "Descargar" en los controles ni "Guardar video como…" en el clic derecho.
                 controlsList="nodownload"
                 onContextMenu={(e) => e.preventDefault()}
+                onPlaying={(e) => handlePlaying(e.currentTarget, playingItem.id)}
                 autoPlay
                 playsInline
                 className="max-h-[65dvh] w-full rounded-lg bg-black"

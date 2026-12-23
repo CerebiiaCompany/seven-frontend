@@ -151,6 +151,39 @@ describe("Contenido: biblioteca", () => {
     expect(fireEvent.contextMenu(video)).toBe(false);
   });
 
+  const openPlayer = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Video 1" }));
+    return screen.getByRole("dialog").querySelector("video")!;
+  };
+
+  it("cuenta una vista del jugador por apertura, y un fallo no muestra error", async () => {
+    role = "player";
+    vi.mocked(api.get).mockResolvedValue({ data: [{ ...asset("1", false), video: "https://api.test/v" }] });
+    vi.mocked(api.post).mockRejectedValue(new Error("sin red"));
+    render(<Content />);
+
+    const video = await openPlayer();
+    expect(api.post).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.playing(video); fireEvent.pause(video); fireEvent.playing(video); });
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(api.post).toHaveBeenCalledWith("/content/videos/1/view/");
+
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    const reopened = await openPlayer();
+    await act(async () => { fireEvent.playing(reopened); });
+    expect(api.post).toHaveBeenCalledTimes(2);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it.each(["admin", "aux_admin"])("la reproducción de %s no suma vistas", async (staffRole) => {
+    role = staffRole;
+    vi.mocked(api.get).mockResolvedValue({ data: [{ ...asset("1", false), video: "https://api.test/v" }] });
+    render(<Content />);
+    fireEvent.playing(await openPlayer());
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
   it("el jugador solo consulta: sin subir, eliminar ni estadísticas", async () => {
     role = "player";
     vi.mocked(api.get).mockResolvedValue({ data: [asset("1", false)] });
