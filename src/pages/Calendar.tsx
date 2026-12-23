@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { isAxiosError } from "axios";
 import {
   addMonths, format, getDate, getDay, getDaysInMonth, isSameDay, isSameMonth, parseISO, startOfMonth,
@@ -43,9 +43,13 @@ interface EventItem {
   category?: string;
   group?: string;
   notes?: string;
+  /** Partido sin convocatoria todavía. */
+  callUpPending: boolean;
 }
 
 interface CallUpDetail {
+  /** `false` para un entrenador que no tiene la categoría/grupo a cargo. */
+  can_edit?: boolean;
   has_call_up: boolean;
   selected_count: number;
   players: CallUpPlayer[];
@@ -72,6 +76,7 @@ interface ApiTrainingSession {
   coach_name: string | null;
   status: string;
   notes: string;
+  call_up_pending?: boolean;
 }
 
 interface NamedRef {
@@ -142,6 +147,7 @@ const mapEvent = (r: ApiTrainingSession): EventItem => {
     category: r.category || undefined,
     group: r.group || undefined,
     notes: r.notes || undefined,
+    callUpPending: !!r.call_up_pending,
   };
 };
 
@@ -209,6 +215,9 @@ const clubToday = (now = new Date()) => {
   return { year: get("year"), month: get("month") - 1, day: get("day") };
 };
 
+// Hoy en hora local como `YYYY-MM-DD` (toISOString adelantaría el día en la noche).
+const todayInputValue = () => format(new Date(), "yyyy-MM-dd");
+
 // Medianoche de Bogotá de una fecha de calendario, en ms.
 const clubDayStart = (year: number, month: number, day: number) =>
   Date.UTC(year, month, day, CLUB_UTC_OFFSET_HOURS);
@@ -258,6 +267,12 @@ const upcomingBirthdays = (players: BirthdayPlayer[], now: Date, days: number): 
 type UpcomingItem = { kind: "birthday"; item: BirthdayItem } | { kind: "event"; item: EventItem };
 
 const emptyForm = { type: "training", title: "", date: "", time: "", venueId: "", categoryId: "", groupId: "", coachId: "" };
+
+const CallUpPendingBadge = () => (
+  <Badge variant="outline" className="text-xs border-[hsl(var(--kpi-amber)/0.5)] text-[hsl(var(--kpi-amber))]">
+    Convocatoria pendiente
+  </Badge>
+);
 
 export default function CalendarPage() {
   const { user } = useAuth();
@@ -422,6 +437,22 @@ export default function CalendarPage() {
     if (selected?.type === "match") loadDetailCallUp(selected.id);
   }, [selected, loadDetailCallUp]);
 
+  // `/calendar?event=<id>`: lo abre un aviso de responsable. Se quita el
+  // parámetro para que recargar o volver a tocar el aviso funcione bien.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const eventParam = searchParams.get("event");
+  useEffect(() => {
+    if (!eventParam) return;
+    setSearchParams({}, { replace: true });
+    api
+      .get<ApiTrainingSession>(`/training-sessions/${encodeURIComponent(eventParam)}/`)
+      .then(({ data }) => setSelected(mapEvent(data)))
+      .catch((error) => {
+        const gone = isAxiosError(error) && error.response?.status === 404;
+        toast.error(gone ? "Este evento ya no está en el calendario" : "No se pudo abrir el evento");
+      });
+  }, [eventParam, setSearchParams]);
+
   const startEditCallUp = () => {
     if (!detailCallUp) return;
     setEditConvocados(new Set(detailCallUp.players.filter((p) => p.selected).map((p) => p.player_id)));
@@ -441,6 +472,9 @@ export default function CalendarPage() {
       });
       setDetailCallUp(data);
       setEditingCallUp(false);
+      const markDone = (e: EventItem) => (e.id === selected.id ? { ...e, callUpPending: false } : e);
+      setEvents((prev) => prev.map(markDone));
+      setUpcomingEvents((prev) => prev.map(markDone));
       toast.success("Convocatoria actualizada", { description: "Se notificó a los deportistas cuyo estado cambió." });
     } catch (error) {
       toast.error(apiErrorMessage(error) || "No se pudo guardar la convocatoria");
@@ -546,6 +580,9 @@ export default function CalendarPage() {
     return items.sort((a, b) => a.item.timestamp - b.item.timestamp || a.item.id.localeCompare(b.item.id));
   }, [birthdayPlayers, upcomingEvents, now]);
 
+  // Solo se avisa en partidos por jugar: a los ya jugados no les falta nada.
+  const isCallUpPending = (e: EventItem) => e.callUpPending && e.timestamp >= now.getTime();
+
   const getEventForDay = (day: number) => events.filter((e) => e.day === day);
   const getBirthdaysForDay = (day: number) => birthdays.filter((b) => b.day === day);
 
@@ -566,6 +603,11 @@ export default function CalendarPage() {
       toast.error("Completa título, fecha y hora");
       return;
     }
+    // Escribir la fecha a mano se salta el `min` del campo.
+    if (form.date < todayInputValue()) {
+      toast.error("La fecha del evento no puede ser anterior a hoy");
+      return;
+    }
     if (!form.categoryId) {
       toast.error("Selecciona la categoría del evento");
       return;
@@ -578,7 +620,7 @@ export default function CalendarPage() {
       toast.error("Selecciona el entrenador responsable del evento");
       return;
     }
-    if (isMatch && convocados.size === 0) {
+    if (isCoach && isMatch && convocados.size === 0) {
       toast.error("Selecciona al menos un deportista convocado para el partido");
       return;
     }
@@ -593,7 +635,7 @@ export default function CalendarPage() {
         category_id: form.categoryId,
         group_id: form.groupId || null,
         ...(isCoach ? {} : { coach_id: form.coachId }),
-        ...(isMatch ? { convocados: Array.from(convocados) } : {}),
+        ...(isMatch && convocados.size > 0 ? { convocados: Array.from(convocados) } : {}),
       });
       const created = mapEvent(data);
       const createdMonth = parseISO(data.scheduled_at);
@@ -601,10 +643,13 @@ export default function CalendarPage() {
         setEvents((prev) => [...prev, created]);
       }
       loadUpcoming();
-      toast.success(
-        "Evento creado",
-        isMatch ? { description: "Se notificó a los deportistas de la categoría si fueron convocados o no." } : undefined,
-      );
+      const notices = [
+        !isCoach && "Se notificó al entrenador responsable.",
+        isMatch && (convocados.size > 0
+          ? "Se notificó a los deportistas de la categoría si fueron convocados o no."
+          : "La convocatoria queda pendiente."),
+      ].filter(Boolean).join(" ");
+      toast.success("Evento creado", notices ? { description: notices } : undefined);
       setCreateOpen(false);
       setForm(emptyForm);
     } catch (error) {
@@ -771,7 +816,7 @@ export default function CalendarPage() {
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <Label>Fecha</Label>
-                      <Input type="date" value={form.date} onChange={(e) => setForm((f) => ({ ...f, date: e.target.value }))} />
+                      <Input type="date" min={todayInputValue()} value={form.date} onChange={(e) => setForm((f) => ({ ...f, date: e.target.value }))} />
                     </div>
                     <div>
                       <Label>Hora</Label>
@@ -813,8 +858,10 @@ export default function CalendarPage() {
                       <div>
                         <Label className="flex items-center gap-1.5">
                           <UserCheck className="w-4 h-4 text-[hsl(var(--kpi-amber))]" /> Convocatoria
+                          {!isCoach && <span className="font-normal text-muted-foreground">(opcional)</span>}
                         </Label>
                         <p className="text-xs text-muted-foreground mt-0.5">
+                          {!isCoach && "Puedes dejarla pendiente: el entrenador responsable la puede hacer después. "}
                           Elige los convocados de la categoría. Cada deportista recibirá una notificación indicando si fue convocado o no.
                         </p>
                       </div>
@@ -1006,6 +1053,7 @@ export default function CalendarPage() {
                         <div className="flex items-center gap-2 flex-wrap">
                           <h4 className="font-semibold">{item.title}</h4>
                           <Badge variant="outline" className="text-xs">{item.type === "match" ? "Partido" : "Entrenamiento"}</Badge>
+                          {isCallUpPending(item) && <CallUpPendingBadge />}
                         </div>
                         <div className="flex gap-4 text-xs text-muted-foreground mt-1 flex-wrap">
                           <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {item.dateLabel} • {item.time}</span>
@@ -1045,6 +1093,7 @@ export default function CalendarPage() {
                 className="w-full text-left p-3 rounded-lg border hover:border-primary/50 hover:bg-muted/40 transition-colors">
                 <p className="text-sm font-medium">{e.title}</p>
                 <p className="text-xs text-muted-foreground">{e.time} • {e.location}</p>
+                {isCallUpPending(e) && <div className="mt-1.5"><CallUpPendingBadge /></div>}
               </button>
             ))}
           </div>
@@ -1132,7 +1181,7 @@ export default function CalendarPage() {
                           </span>
                         )}
                       </p>
-                      {detailCallUp && !editingCallUp && detailCallUp.players.length > 0 && (
+                      {detailCallUp && detailCallUp.can_edit !== false && !editingCallUp && detailCallUp.players.length > 0 && (
                         <Button size="sm" variant="ghost" className="h-7 px-2 text-xs gap-1" onClick={startEditCallUp}>
                           <Pencil className="w-3 h-3" /> {detailCallUp.has_call_up ? "Editar" : "Convocar"}
                         </Button>
@@ -1168,7 +1217,20 @@ export default function CalendarPage() {
                         </div>
                       </div>
                     ) : !detailCallUp.has_call_up ? (
-                      <p className="text-xs text-muted-foreground">Este partido aún no tiene convocatoria.</p>
+                      isCallUpPending(selected) ? (
+                        <div className="space-y-1.5">
+                          <CallUpPendingBadge />
+                          <p className="text-xs text-muted-foreground">
+                            {detailCallUp.players.length === 0
+                              ? "La categoría no tiene deportistas confirmados para convocar."
+                              : detailCallUp.can_edit === false
+                                ? "Aún no se han seleccionado los deportistas."
+                                : 'Toca "Convocar" para seleccionar a los deportistas.'}
+                          </p>
+                        </div>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">Este partido no tiene convocatoria.</p>
+                      )
                     ) : (
                       <div className="flex flex-wrap gap-1.5">
                         {detailCallUp.players.filter((p) => p.selected).map((p) => (

@@ -15,7 +15,7 @@ import { toast } from "@/hooks/use-toast";
 import {
   Trophy, TrendingUp, Calendar, MessageSquare, Bell, CreditCard,
   Star, Target, Activity, ChevronRight, CheckCircle2, Clock, Plus, Trash2, Loader2, MapPin,
-  AlertTriangle, ExternalLink, UserCheck, UserX, CheckCheck, CalendarX, Banknote, GraduationCap
+  AlertTriangle, ExternalLink, UserCheck, UserX, GraduationCap
 } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Area, AreaChart } from "recharts";
 import api from "@/lib/api";
@@ -23,6 +23,8 @@ import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
 import { BirthdayCelebration, BirthdayChip } from "@/components/BirthdayCelebration";
 import { MyPsychologicalEvaluation } from "@/components/PsychologicalTests";
+import { NotificationItem, NotificationsDialog, UnreadBadge } from "@/components/Notifications";
+import { useNotifications, type NotificationDto } from "@/hooks/use-notifications";
 import { getBirthdayInfo, isBirthdayDevForced, markCelebrationSeen, wasCelebrationSeen } from "@/lib/birthday";
 
 interface PlayerProfile {
@@ -48,36 +50,8 @@ interface TrainingEvent {
   notes: string;
   /** Solo partidos con convocatoria: estado del propio deportista. */
   my_call_up?: "convocado" | "no_convocado" | null;
-}
-
-/** Notificación in-app (GET /notifications/). */
-interface NotificationDto {
-  id: string;
-  kind: "match_call_up" | "match_cancelled" | "payment_received" | "payment_due";
-  title: string;
-  message: string;
-  training_session_id: string | null;
-  /** `match_cancelled` guarda título/fecha del partido: el aviso se lee aunque el evento ya no exista. */
-  data: {
-    selected?: boolean; match_title?: string; scheduled_at?: string; was_selected?: boolean | null;
-    /** `payment_due`: cobro del aviso; `period` solo viene en la matrícula. */
-    payment_id?: string; period?: string;
-  };
-  is_read: boolean;
-  read_at: string | null;
-  created_at: string;
-}
-
-function timeAgo(iso: string) {
-  const minutes = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
-  if (minutes < 1) return "Ahora";
-  if (minutes < 60) return `Hace ${minutes} min`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `Hace ${hours} h`;
-  const days = Math.round(hours / 24);
-  if (days === 1) return "Ayer";
-  if (days < 7) return `Hace ${days} días`;
-  return new Date(iso).toLocaleDateString("es-CO", { day: "numeric", month: "short" });
+  /** Partido al que el club todavía no le hizo la convocatoria. */
+  call_up_pending?: boolean;
 }
 
 const CALL_UP_UI = {
@@ -428,42 +402,12 @@ export default function Family() {
   }, [hasCategory, hasGroup]);
 
   // ---- notificaciones in-app (backend) ----
-  const [notifications, setNotifications] = useState<NotificationDto[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
-  const [notificationsLoading, setNotificationsLoading] = useState(true);
-  const [notificationsError, setNotificationsError] = useState(false);
+  const notificationState = useNotifications();
+  const {
+    notifications, unreadCount, loading: notificationsLoading, error: notificationsError,
+    reload: loadNotifications, markRead: markNotificationRead,
+  } = notificationState;
   const [notificationsOpen, setNotificationsOpen] = useState(false);
-
-  const loadNotifications = useCallback(() => {
-    setNotificationsError(false);
-    return api.get<{ results: NotificationDto[]; unread_count: number }>("/notifications/")
-      .then(({ data }) => {
-        setNotifications(data.results);
-        setUnreadCount(data.unread_count);
-      })
-      .catch(() => setNotificationsError(true))
-      .finally(() => setNotificationsLoading(false));
-  }, []);
-
-  useEffect(() => {
-    loadNotifications();
-    const onVisible = () => { if (document.visibilityState === "visible") loadNotifications(); };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [loadNotifications]);
-
-  const markNotificationRead = (n: NotificationDto) => {
-    if (n.is_read) return;
-    setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, is_read: true } : x)));
-    setUnreadCount((c) => Math.max(0, c - 1));
-    api.post(`/notifications/${n.id}/read/`).catch(() => loadNotifications());
-  };
-
-  const markAllNotificationsRead = () => {
-    setNotifications((prev) => prev.map((x) => ({ ...x, is_read: true })));
-    setUnreadCount(0);
-    api.post("/notifications/read-all/").catch(() => loadNotifications());
-  };
 
   const openNotification = (n: NotificationDto) => {
     markNotificationRead(n);
@@ -490,44 +434,6 @@ export default function Family() {
       setNotificationsOpen(false);
       setSelectedEvent(event);
     }
-  };
-
-  const renderNotification = (n: NotificationDto) => {
-    const cancelled = n.kind === "match_cancelled";
-    const selected = n.kind === "match_call_up" ? n.data?.selected : undefined;
-    const Icon = cancelled ? CalendarX
-      : n.kind === "payment_received" ? Banknote
-      : n.kind === "payment_due" ? CreditCard
-      : n.kind === "match_call_up" ? (selected ? UserCheck : UserX) : Bell;
-    return (
-      <button
-        key={n.id}
-        type="button"
-        onClick={() => openNotification(n)}
-        className={cn(
-          "w-full text-left flex gap-3 p-2 -mx-2 rounded-lg transition-colors hover:bg-muted/50",
-          !n.is_read && "bg-primary/5",
-        )}
-      >
-        <div className={cn(
-          "w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0",
-          cancelled ? "bg-destructive/10" : selected === false ? "bg-muted" : "bg-primary/10",
-        )}>
-          <Icon className={cn(
-            "w-4 h-4",
-            cancelled ? "text-destructive" : selected === false ? "text-muted-foreground" : "text-primary",
-          )} />
-        </div>
-        <div className="flex-1 min-w-0">
-          <p className="text-xs font-semibold flex items-center gap-1.5">
-            {n.title}
-            {!n.is_read && <span className="w-1.5 h-1.5 rounded-full bg-destructive" aria-label="sin leer" />}
-          </p>
-          <p className="text-xs leading-relaxed text-foreground/80">{n.message}</p>
-          <p className="text-[10px] text-muted-foreground mt-1">{timeAgo(n.created_at)}</p>
-        </div>
-      </button>
-    );
   };
 
   const [evolution] = useState(initialEvolution);
@@ -728,11 +634,7 @@ export default function Family() {
           <Button variant="outline" className="gap-2 relative self-start sm:self-auto" onClick={() => setNotificationsOpen(true)}>
             <Bell className="w-4 h-4" />
             Notificaciones
-            {unreadCount > 0 && (
-              <Badge className="absolute -top-1.5 -right-1.5 h-5 min-w-5 px-1 flex items-center justify-center bg-destructive">
-                {unreadCount > 99 ? "99+" : unreadCount}
-              </Badge>
-            )}
+            <UnreadBadge count={unreadCount} />
           </Button>
         </div>
 
@@ -1025,7 +927,9 @@ export default function Family() {
               ) : notifications.length === 0 ? (
                 <p className="text-xs text-muted-foreground py-4 text-center">No tienes notificaciones por ahora.</p>
               ) : (
-                <div className="space-y-1">{notifications.slice(0, 4).map(renderNotification)}</div>
+                <div className="space-y-1">{notifications.slice(0, 4).map((n) => (
+                  <NotificationItem key={n.id} notification={n} onOpen={openNotification} />
+                ))}</div>
               )}
             </Card>
 
@@ -1159,6 +1063,9 @@ export default function Family() {
                                 · {CALL_UP_UI[e.my_call_up].label}
                               </span>
                             )}
+                            {!e.my_call_up && e.call_up_pending && (
+                              <span className="ml-1 font-medium">· Convocatoria pendiente</span>
+                            )}
                           </p>
                         </div>
                         <ChevronRight className="w-4 h-4 text-muted-foreground" />
@@ -1173,26 +1080,12 @@ export default function Family() {
       </div>
 
       {/* Notifications Dialog */}
-      <Dialog open={notificationsOpen} onOpenChange={setNotificationsOpen}>
-        <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><Bell className="w-5 h-5 text-primary" /> Notificaciones</DialogTitle>
-            <DialogDescription>
-              {unreadCount > 0 ? `${unreadCount} sin leer` : "Estás al día con tus notificaciones."}
-            </DialogDescription>
-          </DialogHeader>
-          {unreadCount > 0 && (
-            <Button size="sm" variant="outline" className="gap-1.5 self-start" onClick={markAllNotificationsRead}>
-              <CheckCheck className="w-3.5 h-3.5" /> Marcar todas como leídas
-            </Button>
-          )}
-          {notifications.length === 0 ? (
-            <p className="text-sm text-muted-foreground text-center py-6">No tienes notificaciones por ahora.</p>
-          ) : (
-            <div className="space-y-1 px-2">{notifications.map(renderNotification)}</div>
-          )}
-        </DialogContent>
-      </Dialog>
+      <NotificationsDialog
+        open={notificationsOpen}
+        onOpenChange={setNotificationsOpen}
+        state={notificationState}
+        onOpen={openNotification}
+      />
 
       {/* Payment history Dialog */}
       <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
@@ -1551,6 +1444,12 @@ export default function Family() {
                     </div>
                   );
                 })()}
+                {!selectedEvent.my_call_up && selectedEvent.call_up_pending && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Convocatoria</span>
+                    <Badge variant="outline">Pendiente</Badge>
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">Hora</span>
                   <span className="font-medium">{eventTime(selectedEvent.scheduled_at)}</span>

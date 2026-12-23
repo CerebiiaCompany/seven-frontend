@@ -1,10 +1,11 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import {
-  LayoutDashboard, Users, UserCog, Calendar, Trophy, CreditCard,
+  Bell, LayoutDashboard, Users, UserCog, Calendar, Trophy, CreditCard,
   BarChart3, Video, GraduationCap, Settings, ChevronLeft, ChevronRight,
   Zap, FileText, ClipboardCheck, LogOut, Landmark
 } from "lucide-react";
+import { UnreadBadge } from "@/components/Notifications";
 import { useAuth } from "@/contexts/AuthContext";
 import { filterNavSections, findActiveNavPath } from "@/lib/access";
 import { confirmNavigation } from "@/lib/navigation-guard";
@@ -135,7 +136,13 @@ export function SidebarBrand({ collapsed = false }: { collapsed?: boolean }) {
   );
 }
 
-export function AppSidebar() {
+interface AppSidebarProps {
+  /** Campana de avisos; sin `onOpenNotifications` no se muestra. */
+  unreadCount?: number;
+  onOpenNotifications?: () => void;
+}
+
+export function AppSidebar({ unreadCount = 0, onOpenNotifications }: AppSidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
   const { signOut } = useAuth();
 
@@ -149,6 +156,22 @@ export function AppSidebar() {
       }}
     >
       <SidebarBrand collapsed={collapsed} />
+      {onOpenNotifications && (
+        <div className="px-3 pt-3">
+          <button onClick={onOpenNotifications} className="sidebar-item w-full" aria-label={`Notificaciones, ${unreadCount} sin leer`}>
+            <span className="relative flex-shrink-0">
+              <Bell className="w-[18px] h-[18px]" />
+              {collapsed && <UnreadBadge count={unreadCount} />}
+            </span>
+            {!collapsed && (
+              <span className="relative flex-1 text-left">
+                Notificaciones
+                <UnreadBadge count={unreadCount} />
+              </span>
+            )}
+          </button>
+        </div>
+      )}
       <SidebarNav collapsed={collapsed} />
       <div className="px-3 pb-4">
         <button onClick={() => confirmNavigation() && void signOut()} className="sidebar-item mb-1 w-full" title={collapsed ? "Cerrar sesión" : undefined}>
