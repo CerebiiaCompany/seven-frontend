@@ -16,15 +16,13 @@ import {
 } from "lucide-react";
 import api from "@/lib/api";
 import { toast } from "@/hooks/use-toast";
-import { toast as notify } from "sonner";
 import { UserAvatar } from "@/components/UserAvatar";
-import { AssignMethodologyStaffDialog } from "@/components/AssignMethodologyStaffDialog";
 import { ProfessionalCardViewer } from "@/components/ProfessionalCardViewer";
 import { ExerciseDetailDialog } from "@/components/ExerciseDetailDialog";
 import { useAuth } from "@/contexts/AuthContext";
 import {
   ApiExercise, EXERCISE_CATEGORIES, INTENSITIES, categoryLabel, intensityLabel, intensityColor,
-  PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor, staffRoleForMethodology,
+  PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor,
 } from "@/lib/exercises";
 
 type StaffRole = "coach" | "psychologist";
@@ -47,13 +45,6 @@ const STAFF_ROLE_COLOR: Record<StaffRole, string> = { coach: "hsl(var(--primary)
 const emptyStaffForm = { first_name: "", last_name: "", email: "", phone_number: "", role: "coach" as StaffRole };
 
 const randomPassword = () => crypto.randomUUID().replace(/-/g, "").slice(0, 12);
-
-interface MethodologyCoachInfo {
-  id: string;
-  full_name: string;
-  email: string;
-  photo: string | null;
-}
 
 // --- Mock Data (metodologías: aún no hay módulo real en el backend; los ejercicios sí se persisten en /api/v1/exercises/) ---
 
@@ -100,11 +91,6 @@ const Coaches = () => {
   const [exerciseForm, setExerciseForm] = useState(() => emptyExerciseForm(defaultExerciseCategory));
   const [savingExercise, setSavingExercise] = useState(false);
   const [activeTab, setActiveTab] = useState("methodologies");
-  // Entrenadores a cargo de cada metodología, por categoría (`/api/v1/methodology-coaches/`).
-  const [methodologyCoaches, setMethodologyCoaches] = useState<Record<string, MethodologyCoachInfo[]>>({});
-  const [assignDialogFor, setAssignDialogFor] = useState<string | null>(null);
-  const [selectedCoachIds, setSelectedCoachIds] = useState<string[]>([]);
-  const [savingAssignment, setSavingAssignment] = useState(false);
   const [showNewStaff, setShowNewStaff] = useState(false);
   const [staffForm, setStaffForm] = useState(emptyStaffForm);
   const [savingStaff, setSavingStaff] = useState(false);
@@ -112,22 +98,11 @@ const Coaches = () => {
 
   const coaches = staff.filter((s) => s.role === "coach");
   const psychologists = staff.filter((s) => s.role === "psychologist");
-  // Candidatos a cargo de la metodología abierta en el diálogo: psicólogos
-  // para la psicológica, entrenadores para las otras tres.
-  const assignRole: StaffRole = assignDialogFor ? (staffRoleForMethodology(assignDialogFor) as StaffRole) : "coach";
-  const assignCandidates = assignRole === "psychologist" ? psychologists : coaches;
 
   const loadExercises = useCallback(() => {
     return api
       .get<ApiExercise[]>("/exercises/")
       .then(({ data }) => setExercises(data))
-      .catch(() => { /* deja la lista vacía si falla */ });
-  }, []);
-
-  const loadMethodologyCoaches = useCallback(() => {
-    return api
-      .get<Record<string, MethodologyCoachInfo[]>>("/methodology-coaches/")
-      .then(({ data }) => setMethodologyCoaches(data))
       .catch(() => { /* deja la lista vacía si falla */ });
   }, []);
 
@@ -141,8 +116,7 @@ const Coaches = () => {
   useEffect(() => {
     loadStaff();
     loadExercises();
-    loadMethodologyCoaches();
-  }, [loadStaff, loadExercises, loadMethodologyCoaches]);
+  }, [loadStaff, loadExercises]);
 
   const createStaff = async () => {
     const { first_name, last_name, email, phone_number, role } = staffForm;
@@ -184,37 +158,6 @@ const Coaches = () => {
     const text = `Bienvenido a Soccer Future.\n\nCorreo: ${staffCredentials.email}\nContraseña temporal: ${staffCredentials.password}\n\nInicia sesión y cambia tu contraseña cuando ingreses por primera vez.`;
     await navigator.clipboard.writeText(text);
     toast({ title: "Credenciales copiadas." });
-  };
-
-  const openAssignDialog = (category: string) => {
-    setAssignDialogFor(category);
-    setSelectedCoachIds((methodologyCoaches[category] ?? []).map((c) => c.id));
-  };
-
-  const toggleSelectedCoach = (coachId: string) => {
-    setSelectedCoachIds((prev) =>
-      prev.includes(coachId) ? prev.filter((id) => id !== coachId) : [...prev, coachId]
-    );
-  };
-
-  const saveMethodologyCoaches = async () => {
-    if (!assignDialogFor) return;
-    setSavingAssignment(true);
-    try {
-      const { data } = await api.put<{ methodology: string; coaches: MethodologyCoachInfo[] }>(
-        `/methodology-coaches/${assignDialogFor}/`,
-        // Solo personal elegible: descarta asignaciones antiguas de otro rol
-        // (el backend responde 400 si se envían).
-        { coach_ids: selectedCoachIds.filter((id) => assignCandidates.some((c) => c.id === id)) }
-      );
-      setMethodologyCoaches((prev) => ({ ...prev, [data.methodology]: data.coaches }));
-      setAssignDialogFor(null);
-      notify.success("Asignación actualizada");
-    } catch {
-      toast({ title: "No se pudo guardar la asignación", variant: "destructive" });
-    } finally {
-      setSavingAssignment(false);
-    }
   };
 
   const createExercise = async () => {
@@ -360,9 +303,7 @@ const Coaches = () => {
               {methodologies
                 .filter((m) => allowedMethodologies.includes(m.category))
                 .filter((m) => m.name.toLowerCase().includes(search.toLowerCase()))
-                .map((m, i) => {
-                const assigned = methodologyCoaches[m.category] ?? [];
-                return (
+                .map((m, i) => (
                   <motion.div key={m.id} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }}
                     onClick={() => navigate(`/coaches/methodologies/${m.category}`)}
                     className="glass-card p-5 h-full flex flex-col hover:shadow-md transition-shadow cursor-pointer group">
@@ -378,42 +319,8 @@ const Coaches = () => {
                       <span className="flex items-center gap-1"><Layers className="w-3 h-3" />{m.phases} fases</span>
                       <span className="flex items-center gap-1"><Dumbbell className="w-3 h-3" />{exercises.filter((e) => e.category === m.category).length}{" "}{m.category === PSYCHOLOGICAL_CATEGORY ? "pruebas" : "ejercicios"}</span>
                     </div>
-                    <div className="mt-auto pt-3">
-                      <div className="pt-3 border-t border-border/60 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                          {assigned.length === 0 ? (
-                            <span className="text-[11px] text-muted-foreground">
-                              {staffRoleForMethodology(m.category) === "psychologist" ? "Sin psicólogo asignado" : "Sin entrenador asignado"}
-                            </span>
-                          ) : (
-                            assigned.map((c) => (
-                              <span key={c.id} className="flex items-center gap-1 text-[11px] text-foreground" title={c.full_name}>
-                                <UserAvatar
-                                  photoUrl={c.photo}
-                                  name={c.full_name}
-                                  className="w-5 h-5 rounded-full text-[9px] font-bold text-primary-foreground"
-                                  style={{ background: "hsl(var(--primary))" }}
-                                />
-                                {c.full_name.split(" ")[0]}
-                              </span>
-                            ))
-                          )}
-                        </div>
-                        {isAdmin && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 px-2 text-[11px] gap-1 flex-shrink-0"
-                            onClick={(e) => { e.stopPropagation(); openAssignDialog(m.category); }}
-                          >
-                            <UserCog className="w-3 h-3" />Asignar
-                          </Button>
-                        )}
-                      </div>
-                    </div>
                   </motion.div>
-                );
-              })}
+              ))}
             </div>
           </TabsContent>
 
@@ -558,18 +465,6 @@ const Coaches = () => {
         </DialogContent>
       </Dialog>
 
-      {/* Assign Coaches to Methodology Dialog (solo admin) */}
-      <AssignMethodologyStaffDialog
-        open={assignDialogFor !== null}
-        onOpenChange={(open) => { if (!open) setAssignDialogFor(null); }}
-        methodologyName={methodologies.find((m) => m.category === assignDialogFor)?.name ?? ""}
-        role={assignRole}
-        candidates={assignCandidates}
-        selectedIds={selectedCoachIds}
-        onToggle={toggleSelectedCoach}
-        onSave={saveMethodologyCoaches}
-        saving={savingAssignment}
-      />
       {/* New Coach / Psychologist Dialog (solo admin) */}
       <Dialog open={showNewStaff} onOpenChange={(open) => { setShowNewStaff(open); if (!open) setStaffForm(emptyStaffForm); }}>
         <DialogContent className="sm:max-w-md">

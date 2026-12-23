@@ -40,16 +40,12 @@ export const allowedMethodologiesFor = (role: string | undefined): string[] => {
 
 /**
  * Los **resultados** psicológicos son confidenciales y más estrictos que la
- * metodología: el admin gestiona la metodología (responsables, tarjeta
+ * metodología: el admin gestiona la metodología (tarjeta
  * "Psicológico") pero no ve resultados. Solo el psicólogo (de todos); el
  * deportista ve los suyos en el Portal Futbolista. Misma regla que
  * `can_view_psychological_results` en el backend.
  */
 export const canViewPsychologicalResults = (role: string | undefined) => role === "psychologist";
-
-/** Rol del cuerpo técnico que puede quedar a cargo de una metodología. */
-export const staffRoleForMethodology = (category: string) =>
-  category === PSYCHOLOGICAL_CATEGORY ? "psychologist" : "coach";
 
 export const categoryLabel = (value: string) => EXERCISE_CATEGORIES.find((c) => c.value === value)?.label ?? value;
 export const intensityLabel = (value: string) => INTENSITIES.find((i) => i.value === value)?.label ?? value;
