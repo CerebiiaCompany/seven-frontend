@@ -4,6 +4,7 @@ import { ListChecks } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { PSYCHOLOGICAL_CATEGORY, categoryColor, categoryLabel } from "@/lib/exercises";
 import api from "@/lib/api";
+import { apiErrorMessage } from "@/lib/apiError";
 
 // `/exercises/player-results/{player_id}/`: el backend ya excluye SIEMPRE la
 // metodología psicológica (resultados confidenciales) y acota al rol.
@@ -39,6 +40,7 @@ const formatDate = (iso: string) =>
 export function PlayerMethodologyResults({ playerId }: { playerId: string }) {
   const [groups, setGroups] = useState<MethodologyGroup[]>([]);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const [errorMessage, setErrorMessage] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -51,8 +53,10 @@ export function PlayerMethodologyResults({ playerId }: { playerId: string }) {
         setGroups((data.methodologies ?? []).filter((g) => g.methodology !== PSYCHOLOGICAL_CATEGORY));
         setState("ready");
       })
-      .catch(() => {
-        if (!cancelled) setState("error");
+      .catch((error) => {
+        if (cancelled) return;
+        setErrorMessage(apiErrorMessage(error, "No se pudieron cargar los resultados."));
+        setState("error");
       });
     return () => {
       cancelled = true;
@@ -77,7 +81,7 @@ export function PlayerMethodologyResults({ playerId }: { playerId: string }) {
       {state === "loading" ? (
         <p className="text-sm text-muted-foreground">Cargando resultados...</p>
       ) : state === "error" ? (
-        <p className="text-sm text-muted-foreground">No se pudieron cargar los resultados.</p>
+        <p className="text-sm text-muted-foreground">{errorMessage}</p>
       ) : groups.length === 0 ? (
         <p className="text-sm text-muted-foreground">Sin resultados registrados.</p>
       ) : (

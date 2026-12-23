@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Navigate, useNavigate, useParams } from "react-router-dom";
-import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { motion } from "framer-motion";
 import { Button } from "@/components/ui/button";
@@ -11,23 +10,15 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ArrowLeft, ClipboardCheck, Clock, Pencil, Users } from "lucide-react";
 import api from "@/lib/api";
+import { apiErrorMessage } from "@/lib/apiError";
+import { EvaluationCategory, fetchEvaluationCategories } from "@/lib/evaluationCategories";
 import { toast } from "@/hooks/use-toast";
+import { NoAssignedCategories } from "@/components/NoAssignedCategories";
 import { UserAvatar } from "@/components/UserAvatar";
 import { useAuth } from "@/contexts/AuthContext";
 import { PsychologicalConfidentialNotice, PsychologicalTestPanel } from "@/components/PsychologicalTests";
 import { PhysicalMethodology } from "@/components/PhysicalMethodology";
 import { ApiExercise, PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor, canViewPsychologicalResults, categoryColor, categoryLabel, intensityLabel, intensityColor } from "@/lib/exercises";
-
-interface NamedRef {
-  id: string;
-  name: string;
-}
-
-interface CategoryOption {
-  id: string;
-  name: string;
-  groups: NamedRef[];
-}
 
 interface RosterPlayer {
   id: string;
@@ -38,10 +29,12 @@ interface RosterPlayer {
 const MethodologyExercises = () => {
   const { category } = useParams<{ category: string }>();
   const navigate = useNavigate();
+  const { user } = useAuth();
 
   // Paso 1: elegir categoría/grupo antes de ver la pantalla de ejercicios.
-  const [categories, setCategories] = useState<CategoryOption[]>([]);
+  const [categories, setCategories] = useState<EvaluationCategory[]>([]);
   const [categoriesLoading, setCategoriesLoading] = useState(true);
+  const [categoriesError, setCategoriesError] = useState(false);
   const [categoryId, setCategoryId] = useState("");
   const [groupId, setGroupId] = useState("");
   const [confirmed, setConfirmed] = useState(false);
@@ -56,12 +49,14 @@ const MethodologyExercises = () => {
   );
 
   useEffect(() => {
-    api
-      .get<CategoryOption[]>("/categories/")
-      .then(({ data }) => setCategories(data))
-      .catch(() => toast({ title: "No se pudieron cargar las categorías", variant: "destructive" }))
+    fetchEvaluationCategories(user?.role)
+      .then(setCategories)
+      .catch(() => {
+        setCategoriesError(true);
+        toast({ title: "No se pudieron cargar las categorías", variant: "destructive" });
+      })
       .finally(() => setCategoriesLoading(false));
-  }, []);
+  }, [user?.role]);
 
   // Paso 2: ejercicios de esta metodología, solo tras confirmar categoría/grupo.
   const [exercises, setExercises] = useState<ApiExercise[]>([]);
@@ -135,8 +130,8 @@ const MethodologyExercises = () => {
       setScores(prefilled);
       setStats(prefilledStats);
       setNorms(data.norms);
-    } catch {
-      toast({ title: "No se pudieron cargar las calificaciones existentes", variant: "destructive" });
+    } catch (error) {
+      toast({ title: apiErrorMessage(error, "No se pudieron cargar las calificaciones existentes"), variant: "destructive" });
     } finally {
       setScoresLoading(false);
     }
@@ -161,10 +156,7 @@ const MethodologyExercises = () => {
       toast({ title: "Calificaciones guardadas" });
       setRating(null);
     } catch (error) {
-      const detail = isAxiosError(error)
-        ? Object.values(error.response?.data?.error?.details ?? {})[0]?.[0]
-        : null;
-      toast({ title: typeof detail === "string" ? detail : "No se pudieron guardar las calificaciones", variant: "destructive" });
+      toast({ title: apiErrorMessage(error, "No se pudieron guardar las calificaciones"), variant: "destructive" });
     } finally {
       setSaving(false);
     }
@@ -178,7 +170,6 @@ const MethodologyExercises = () => {
 
   // Cada rol solo entra a sus metodologías (psicólogo → psicológica,
   // entrenador → las otras tres); el backend aplica la misma regla.
-  const { user } = useAuth();
   if (!allowedMethodologiesFor(user?.role).includes(category ?? "")) {
     return <Navigate to="/coaches" replace />;
   }
@@ -204,6 +195,21 @@ const MethodologyExercises = () => {
   // categoría y el deportista se eligen dentro de la pantalla).
   if (category === "fisico") {
     return <PhysicalMethodology />;
+  }
+
+  if (user?.role === "coach" && !categoriesLoading && !categoriesError && categories.length === 0) {
+    return (
+      <DashboardLayout>
+        <div className="min-h-[75vh] flex items-center justify-center p-4 sm:p-6 lg:p-8">
+          <div className="w-full max-w-xl">
+            <Button variant="ghost" size="sm" className="gap-1.5 text-xs mb-6 -ml-2" onClick={() => navigate("/coaches")}>
+              <ArrowLeft className="w-3.5 h-3.5" />Volver a Entrenadores
+            </Button>
+            <NoAssignedCategories />
+          </div>
+        </div>
+      </DashboardLayout>
+    );
   }
 
   if (!confirmed) {

@@ -56,3 +56,26 @@ export const physicalGroupScore = (metrics: { weight: number; percentage: number
 /** Resultado general: promedio simple entre pilares. */
 export const physicalOverall = (groupScores: number[]) =>
   groupScores.length ? round1(groupScores.reduce((a, b) => a + b, 0) / groupScores.length) : 0;
+
+/**
+ * Promedio de un grupo de deportistas por pilar. Usa `measured_score` (solo
+ * pruebas con puntaje): quien no tiene datos en un pilar no entra al promedio,
+ * en vez de bajarlo con un 0. `value` es null si nadie tiene datos.
+ */
+export const groupPillarAverages = (
+  rows: { groups: { name: string; score: number; measured_score?: number | null }[] }[],
+  pillars: string[],
+): { attr: string; value: number | null; count: number }[] =>
+  pillars.map((name) => {
+    const values = rows.flatMap((r) => {
+      const group = r.groups.find((g) => g.name === name);
+      if (!group) return [];
+      const value = group.measured_score === undefined ? group.score : group.measured_score;
+      return value === null ? [] : [value];
+    });
+    return {
+      attr: name,
+      value: values.length ? round1(values.reduce((a, b) => a + b, 0) / values.length) : null,
+      count: values.length,
+    };
+  });
