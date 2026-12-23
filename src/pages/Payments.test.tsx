@@ -56,7 +56,7 @@ describe("Pagos con muchos deportistas", () => {
     const params = vi.mocked(api.get).mock.calls.filter(([url]) => url === "/players/").map(([, c]) => c?.params as { status: string });
     expect(params.every((p) => p.status === "confirmed")).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "Notificar morosos" }));
+    fireEvent.click(screen.getByRole("button", { name: "Notificar mensualidades" }));
     const dialog = screen.getByRole("dialog");
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: /Enviar/ })));
     const [url, body] = vi.mocked(api.post).mock.calls[0] as [string, { recipients: { player_id: string }[] }];
@@ -95,6 +95,119 @@ describe("Pagos con muchos deportistas", () => {
     });
     render(<Payments />);
     expect(await screen.findByRole("alert")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Notificar morosos" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Notificar mensualidades" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Aviso de mora por tipo", () => {
+  const YEAR = String(now.getFullYear());
+  let seq = 0;
+  /** Los cobros más nuevos van después: `seq` ordena `created_at` */
+  const charge = (n: number, type: string, status: string, pesos: number, extra = {}) => ({
+    id: `c${++seq}`, player: makePlayer(n), type, status, concept: type, period: type === "enrollment" ? YEAR : "",
+    amount: pesos, amount_in_cents: pesos * 100, reference: `R${seq}`, wompi_id: "", status_display: status,
+    notes: "", months: [], method: "wompi", paid_at: null, recorded_by: null,
+    created_at: new Date(2020, 0, 1, 0, seq).toISOString(), ...extra,
+  });
+
+  /** `debtors`: cuántos de los primeros deportistas deben mensualidades (a los demás aún no les vence) */
+  const show = async (debtors: number, charges: ReturnType<typeof charge>[], count = 4) => {
+    // Primera mensualidad aún sin vencer
+    const notDueYet = new Date(Date.now() + 2 * 86400000).toISOString();
+    vi.mocked(api.get).mockImplementation(async (url) => ({
+      data: {
+        next: null,
+        results: url === "/players/"
+          ? Array.from({ length: count }, (_, i) => ({ ...makePlayer(i + 1), created_at: i < debtors ? enrolled : notDueYet }))
+          : [...charges].reverse(),
+      },
+    }));
+    render(<Payments />);
+    await screen.findByText("Deportistas en mora");
+  };
+
+  const notice = () => screen.queryByRole("region", { name: "Deuda en mora" });
+  const blocks = () => within(notice()!).getAllByRole("listitem").map((li) => li.textContent);
+
+  it("sin deuda no hay aviso", async () => {
+    await show(0, [
+      charge(1, "enrollment", "approved", 250000), charge(2, "enrollment", "voided", 250000),
+      charge(3, "custom", "approved", 80000), charge(3, "custom", "voided", 80000),
+      charge(4, "premium", "pending", 29900), charge(4, "premium", "declined", 29900),
+    ]);
+    expect(notice()).toBeNull();
+    expect(kpi("Saldo en mora")).toHaveTextContent("$0");
+    expect(kpi("Deportistas en mora")).toHaveTextContent("0 / 4");
+  });
+
+  it("solo mensualidades, en singular", async () => {
+    await show(1, []);
+    expect(blocks()).toEqual([expect.stringMatching(/^Mensualidades1 deportista · \$/)]);
+    expect(notice()).toHaveTextContent("1 deportista en mora");
+  });
+
+  it("solo matrículas: sin cobro enviado no hay monto", async () => {
+    await show(0, [charge(1, "enrollment", "pending", 250000), charge(2, "enrollment", "declined", 200000)]);
+    expect(blocks()).toEqual(["Matrículas2 deportistas · $450.000Notificar"]);
+    expect(kpi(`Sin matrícula ${YEAR}`)).toHaveTextContent("4");
+  });
+
+  it("solo personalizados: suma cada cobro y cuenta al deportista una vez", async () => {
+    await show(0, [charge(1, "custom", "pending", 80000), charge(1, "custom", "error", 20000)]);
+    expect(blocks()).toEqual(["Personalizados1 deportista · $100.000Notificar"]);
+  });
+
+  it("con los tres tipos, el total y las tarjetas coinciden y nadie se cuenta dos veces", async () => {
+    await show(1, [
+      charge(1, "enrollment", "pending", 250000), charge(1, "custom", "pending", 80000), charge(2, "custom", "pending", 50000),
+    ]);
+    expect(blocks()).toHaveLength(3);
+    expect(notice()).toHaveTextContent("2 deportistas en mora");
+    expect(kpi("Deportistas en mora")).toHaveTextContent("2 / 4");
+    const total = kpi("Saldo en mora")!.textContent!;
+    expect(notice()).toHaveTextContent(`Total: ${total}`);
+    const monthly = Number(blocks()[0]!.match(/\$([\d.]+)/)![1].replace(/\./g, ""));
+    expect(Number(total.replace(/\D/g, ""))).toBe(monthly + 380000);
+    // El estado de Membresías sigue siendo solo de mensualidades
+    expect(screen.getAllByText("En mora")).toHaveLength(1);
+  });
+
+  it("un reintento no se cobra dos veces y lo pagado no se debe", async () => {
+    await show(0, [
+      // rechazado y reemplazado por uno nuevo pendiente
+      charge(1, "enrollment", "declined", 250000), charge(1, "enrollment", "pending", 250000),
+      // rechazado y luego pagado
+      charge(2, "enrollment", "declined", 250000), charge(2, "enrollment", "approved", 250000),
+      // el reintento anula el personalizado anterior
+      charge(3, "custom", "voided", 80000), charge(3, "custom", "pending", 80000),
+      // rechazado y después anulado
+      charge(4, "enrollment", "declined", 250000), charge(4, "enrollment", "voided", 250000),
+    ]);
+    expect(blocks()).toEqual([
+      "Matrículas1 deportista · $250.000Notificar", "Personalizados1 deportista · $80.000Notificar",
+    ]);
+  });
+
+  it("cada tipo abre su pestaña", async () => {
+    await show(0, [charge(1, "custom", "pending", 80000)]);
+    fireEvent.click(within(notice()!).getByRole("button", { name: /^Personalizados/ }));
+    expect(screen.getByRole("heading", { name: "Cobros personalizados" })).toBeInTheDocument();
+  });
+
+  it("avisa solo tras confirmar, por cobro existente y sin los que están en proceso", async () => {
+    const [ok, busy, failed] = [
+      charge(1, "enrollment", "pending", 250000), charge(2, "enrollment", "pending", 250000, { wompi_id: "t" }),
+      charge(3, "enrollment", "declined", 250000, { wompi_id: "t" }),
+    ];
+    await show(0, [ok, busy, failed]);
+    vi.mocked(api.post).mockResolvedValue({ data: { notified: true } });
+    fireEvent.click(screen.getByRole("button", { name: "Notificar matrículas" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("2 deportistas recibirán");
+    expect(dialog).toHaveTextContent("1 cobro tiene un pago en línea en proceso");
+    expect(api.post).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Enviar avisos" })));
+    expect(vi.mocked(api.post).mock.calls.map(([url]) => url).sort())
+      .toEqual([ok, failed].map((c) => `/payments/${c.id}/notify/`).sort());
   });
 });

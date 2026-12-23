@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Card } from "@/components/ui/card";
@@ -106,6 +106,16 @@ interface ManualTarget {
 /** Cobro enviado al deportista; `notified` es false si su cuenta está desactivada */
 type SentCharge = Payment & { notified: boolean };
 
+/** Un bloque del aviso de mora */
+interface DebtGroup {
+  label: "Mensualidades" | "Matrículas" | "Personalizados";
+  tab: "memberships" | "enrollments" | "custom";
+  players: number;
+  amount: number;
+  /** Cobros enviados que se deben; las mensualidades no tienen cobro propio */
+  charges: Payment[];
+}
+
 interface NotifyResult {
   total: number;
   queued: number;
@@ -114,7 +124,7 @@ interface NotifyResult {
 }
 
 const DEFAULT_NOTIFY_MESSAGE =
-  "Hola {acudiente}, te recordamos que {deportista} tiene un saldo pendiente de {saldo} con Seven Soccer Club. ¡Gracias!";
+  "Hola {acudiente}, te recordamos que {deportista} tiene un saldo pendiente de mensualidades por {saldo} con Seven Soccer Club. ¡Gracias!";
 
 interface ScheduleItem {
   period: string;
@@ -210,6 +220,29 @@ const buildSchedule = (
   return schedule;
 };
 
+const isFailed = (p: Payment) => p.status === "declined" || p.status === "error";
+
+/** Por pagar y sin un pago en línea en curso: se puede registrar en el club o avisar */
+const isPayable = (p: Payment) => (p.status === "pending" && !p.wompi_id) || isFailed(p);
+
+const newestFirst = (a: Payment, b: Payment) => b.created_at.localeCompare(a.created_at);
+
+/** Matrícula que debe el deportista: misma regla que `EnrollmentChargeService.open_charge` del backend */
+const openEnrollment = (own: Payment[]): Payment | undefined => {
+  const charges = own.filter((p) => p.type === "enrollment").sort(newestFirst);
+  const paid = new Set(charges.filter((p) => p.status === "approved").map((p) => p.period));
+  const unpaid = charges.filter((p) => !paid.has(p.period));
+  return unpaid.find((p) => p.status === "pending") ?? unpaid.slice(0, 1).find(isFailed);
+};
+
+/** Personalizados que debe: misma regla que `CustomChargeService.open_charges` (un reintento anula el anterior) */
+const openCustom = (own: Payment[]) =>
+  own.filter((p) => p.type === "custom" && (p.status === "pending" || isFailed(p)));
+
+const sumAmount = (charges: Payment[]) => charges.reduce((sum, p) => sum + p.amount, 0);
+
+const playersLabel = (n: number) => `${n} ${n === 1 ? "deportista" : "deportistas"}`;
+
 const downloadCSV = (rows: (string | number)[][], filename: string) => {
   const csv = rows
     .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(","))
@@ -259,6 +292,8 @@ export default function Payments() {
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [paymentFilter, setPaymentFilter] = useState("all");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [tab, setTab] = useState("memberships");
+  const tabsRef = useRef<HTMLDivElement>(null);
 
   // ---- diálogos ----
   const [historyPlayer, setHistoryPlayer] = useState<ApiPlayer | null>(null);
@@ -274,6 +309,7 @@ export default function Payments() {
   const [notifyingId, setNotifyingId] = useState<string | null>(null);
 
   const [notifyTarget, setNotifyTarget] = useState<{ ids: string[] } | null>(null);
+  const [chargesNotice, setChargesNotice] = useState<DebtGroup | null>(null);
   const [notifyMessage, setNotifyMessage] = useState("");
   const [notifyLoading, setNotifyLoading] = useState(false);
 
@@ -341,6 +377,9 @@ export default function Payments() {
         debt: overdue.length * monthlyFee,
         next: schedule.find((s) => !s.paid && !s.overdue),
         active: hasEnroll,
+        enrollmentDue: [openEnrollment(own)].filter((p): p is Payment => !!p),
+        customDue: openCustom(own),
+        // Solo mensualidades: es el "En mora" de Membresías y el paz y salvo del club
         state: (overdue.length ? "mora" : "al_dia") as MembershipState,
       }];
     }));
@@ -368,8 +407,25 @@ export default function Payments() {
   const monthRevenue = payments
     .filter((p) => p.status === "approved" && p.paid_at?.slice(0, 7) === monthKey)
     .reduce((sum, p) => sum + p.amount, 0);
-  const totalDebt = [...summaries.values()].reduce((sum, s) => sum + s.debt, 0);
-  const overdueCount = players.filter((p) => summaryOf(p.id)?.state === "mora").length;
+  const overduePlayers = players.filter((p) => summaryOf(p.id)?.state === "mora");
+  const chargeDebt = (label: DebtGroup["label"], tab: DebtGroup["tab"], charges: Payment[]): DebtGroup => ({
+    label, tab, charges, players: new Set(charges.map((p) => p.player.id)).size, amount: sumAmount(charges),
+  });
+  const debtGroups: DebtGroup[] = [
+    {
+      label: "Mensualidades" as const, tab: "memberships" as const, charges: [],
+      players: overduePlayers.length,
+      amount: overduePlayers.reduce((sum, p) => sum + summaryOf(p.id).debt, 0),
+    },
+    chargeDebt("Matrículas", "enrollments", players.flatMap((p) => summaryOf(p.id).enrollmentDue)),
+    chargeDebt("Personalizados", "custom", players.flatMap((p) => summaryOf(p.id).customDue)),
+  ].filter((group) => group.players > 0);
+  const totalDebt = debtGroups.reduce((sum, group) => sum + group.amount, 0);
+  // Quien debe varios tipos cuenta una sola vez
+  const debtorCount = players.filter((p) => {
+    const s = summaryOf(p.id);
+    return s.state === "mora" || s.enrollmentDue.length > 0 || s.customDue.length > 0;
+  }).length;
   const withoutEnrollment = players.filter((p) => !summaryOf(p.id)?.active).length;
 
   const toastSentCharge = (charge: SentCharge, notNotifiedTitle: string) => {
@@ -518,11 +574,6 @@ export default function Payments() {
             .filter((p) => p.type === type)
             // Un plan Premium cambiado por otro antes de pagarlo no aporta nada aquí
             .filter((p) => p.type !== "premium" || p.status !== "voided" || p.paid_at)
-            .map((p) => ({
-              ...p,
-              // Por pagar: pendiente sin pago en línea en curso, o rechazado
-              payable: (p.status === "pending" && !p.wompi_id) || p.status === "declined" || p.status === "error",
-            }))
             .map((p) => (
               <TableRow key={p.id}>
                 <TableCell className="font-medium">{p.concept}</TableCell>
@@ -533,7 +584,7 @@ export default function Payments() {
                 </TableCell>
                 <TableCell className="font-mono text-xs text-muted-foreground">{p.reference}</TableCell>
                 <TableCell className="text-right whitespace-nowrap">
-                  {p.payable && players.some((pl) => pl.id === p.player.id) && (
+                  {isPayable(p) && players.some((pl) => pl.id === p.player.id) && (
                     <Button
                       size="sm" variant="outline" className="gap-1 mr-1"
                       onClick={() => openManual(players.find((pl) => pl.id === p.player.id)!, p)}
@@ -541,7 +592,7 @@ export default function Payments() {
                       <Banknote className="w-3.5 h-3.5" />Registrar pago
                     </Button>
                   )}
-                  {p.payable && type === "custom" && (
+                  {isPayable(p) && type === "custom" && (
                     <Button
                       size="sm" variant="ghost" className="gap-1"
                       disabled={notifyingId === p.id}
@@ -597,8 +648,6 @@ export default function Payments() {
     );
 
   // ---- notificaciones (correo; SMS sin proveedor configurado) ----
-  const overduePlayers = players.filter((p) => summaryOf(p.id)?.state === "mora");
-
   const openNotify = (ids: string[]) => {
     if (!ids.length) {
       toast.error("No hay destinatarios");
@@ -637,6 +686,37 @@ export default function Payments() {
     } finally {
       setNotifyLoading(false);
     }
+  };
+
+  /** Avisa de nuevo, en la cuenta de cada deportista, de cobros ya enviados: nunca crea cobros */
+  const sendChargeNotices = async (charges: Payment[]) => {
+    setNotifyLoading(true);
+    let sent = 0, inactive = 0, failed = 0;
+    for (const charge of charges) {
+      try {
+        const { data } = await api.post<SentCharge>(`/payments/${charge.id}/notify/`);
+        if (data.notified) sent++; else inactive++;
+      } catch {
+        failed++;
+      }
+    }
+    const details = [
+      `${sent} de ${charges.length} aviso(s) enviado(s)`,
+      inactive ? `${inactive} sin cuenta activa` : "",
+      failed ? `${failed} fallido(s)` : "",
+    ].filter(Boolean).join(" · ");
+    if (sent === charges.length) toast.success("Avisos enviados", { description: details });
+    else if (sent) toast.warning("Algunos avisos no se enviaron", { description: details });
+    else toast.error("No se envió ningún aviso", { description: details });
+    setChargesNotice(null);
+    setNotifyLoading(false);
+    // Un fallo suele ser un cobro que cambió entretanto (pagado o reemplazado)
+    if (failed) loadPayments();
+  };
+
+  const openDebtTab = (target: DebtGroup["tab"]) => {
+    setTab(target);
+    tabsRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   };
 
   const toggleSelect = (id: string) =>
@@ -697,7 +777,7 @@ export default function Payments() {
   const kpis = [
     { label: "Ingresos del mes", value: money(monthRevenue), icon: DollarSign, color: "kpi-green" },
     { label: "Saldo en mora", value: money(totalDebt), icon: AlertTriangle, color: "kpi-red" },
-    { label: "Deportistas en mora", value: `${overdueCount} / ${players.length}`, icon: Wallet, color: "kpi-amber" },
+    { label: "Deportistas en mora", value: `${debtorCount} / ${players.length}`, icon: Wallet, color: "kpi-amber" },
     { label: `Sin matrícula ${currentYear}`, value: String(withoutEnrollment), icon: GraduationCap, color: "kpi-blue" },
   ];
 
@@ -763,22 +843,46 @@ export default function Payments() {
             </div>
 
             {/* Alerta mora */}
-            {overdueCount > 0 && (
-              <Card className="p-4 border-destructive/30 bg-destructive/5">
-                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                  <AlertTriangle className="w-5 h-5 text-destructive flex-shrink-0" />
-                  <div className="flex-1">
-                    <p className="font-semibold text-sm">{overdueCount} deportistas con mensualidades en mora</p>
-                    <p className="text-xs text-muted-foreground">Total adeudado: {money(totalDebt)}</p>
-                  </div>
-                  <Button variant="destructive" size="sm" className="gap-2" onClick={() => openNotify(overduePlayers.map((p) => p.id))}>
-                    <Send className="w-3.5 h-3.5" /> Notificar morosos
-                  </Button>
+            {debtorCount > 0 && (
+              <Card role="region" aria-label="Deuda en mora" className="px-4 pt-2.5 pb-1.5 border-destructive/30 bg-destructive/5">
+                <div className="flex items-center justify-between gap-3 text-sm">
+                  <p className="flex items-center gap-2 font-semibold">
+                    <AlertTriangle className="w-4 h-4 text-destructive flex-shrink-0" />
+                    {playersLabel(debtorCount)} en mora
+                  </p>
+                  <p className="font-semibold whitespace-nowrap">Total: {money(totalDebt)}</p>
                 </div>
+                <ul className="mt-1 divide-y divide-destructive/15 md:flex md:divide-y-0 md:divide-x">
+                  {debtGroups.map((group) => (
+                    <li key={group.tab} className="flex flex-1 min-w-0 items-center gap-2 md:px-4 md:first:pl-0 md:last:pr-0">
+                      <button
+                        type="button"
+                        title={`Ver ${group.label.toLowerCase()}`}
+                        onClick={() => openDebtTab(group.tab)}
+                        className="group flex-1 min-w-0 min-h-11 py-1 text-left"
+                      >
+                        <span className="block text-sm font-medium leading-tight group-hover:underline">{group.label}</span>
+                        <span className="block text-xs text-muted-foreground">
+                          {playersLabel(group.players)} · <span className="font-semibold text-foreground whitespace-nowrap">{money(group.amount)}</span>
+                        </span>
+                      </button>
+                      <Button
+                        variant="ghost" size="sm"
+                        className="h-11 md:h-8 px-2 gap-1.5 text-xs text-destructive hover:text-destructive hover:bg-destructive/10"
+                        aria-label={`Notificar ${group.label.toLowerCase()}`}
+                        onClick={() => group.tab === "memberships"
+                          ? openNotify(overduePlayers.map((p) => p.id))
+                          : setChargesNotice(group)}
+                      >
+                        <Send className="w-3.5 h-3.5" /><span className="md:max-xl:hidden">Notificar</span>
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
               </Card>
             )}
 
-            <Tabs defaultValue="memberships" className="space-y-4">
+            <Tabs ref={tabsRef} value={tab} onValueChange={setTab} className="space-y-4 scroll-mt-4">
               <TabsList className="w-full sm:w-auto overflow-x-auto justify-start">
                 <TabsTrigger value="memberships">Membresías</TabsTrigger>
                 <TabsTrigger value="enrollments">Matrículas</TabsTrigger>
@@ -904,7 +1008,7 @@ export default function Payments() {
                           const s = summaryOf(player.id);
                           const lastEnroll = paymentsFor(player.id)
                             .filter((p) => p.type === "enrollment")
-                            .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+                            .sort(newestFirst)[0];
                           return (
                             <TableRow key={player.id}>
                               <TableCell>
@@ -933,10 +1037,7 @@ export default function Payments() {
                               </TableCell>
                               <TableCell>{s ? enrollmentBadge(s.active) : null}</TableCell>
                               <TableCell className="text-right whitespace-nowrap">
-                                {!s?.active && lastEnroll && (
-                                  (lastEnroll.status === "pending" && !lastEnroll.wompi_id) ||
-                                  lastEnroll.status === "declined" || lastEnroll.status === "error"
-                                ) && (
+                                {!s?.active && lastEnroll && isPayable(lastEnroll) && (
                                   <Button
                                     variant="outline" size="sm" className="mr-1 gap-1"
                                     onClick={() => openManual(player, lastEnroll)}
@@ -1198,6 +1299,46 @@ export default function Payments() {
               Enviar notificación
             </Button>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── DIÁLOGO: confirmar avisos de cobros ya enviados ── */}
+      <Dialog open={!!chargesNotice} onOpenChange={(open) => !open && !notifyLoading && setChargesNotice(null)}>
+        <DialogContent className="sm:max-w-sm">
+          {chargesNotice && (() => {
+            const sendable = chargesNotice.charges.filter(isPayable);
+            const inProgress = chargesNotice.charges.length - sendable.length;
+            const recipients = new Set(sendable.map((p) => p.player.id)).size;
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle>Notificar {chargesNotice.label.toLowerCase()}</DialogTitle>
+                  <DialogDescription>
+                    {sendable.length > 0
+                      ? `${playersLabel(recipients)} ${recipients === 1 ? "recibirá" : "recibirán"} en su cuenta un aviso por cada cobro pendiente. No se crean cobros nuevos.`
+                      : "No hay cobros para avisar."}
+                  </DialogDescription>
+                </DialogHeader>
+                {sendable.length > 0 && (
+                  <p className="flex justify-between text-sm">
+                    <span>{sendable.length} {sendable.length === 1 ? "aviso" : "avisos"}</span>
+                    <span className="font-semibold">{money(sumAmount(sendable))}</span>
+                  </p>
+                )}
+                {inProgress > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    {inProgress === 1
+                      ? "1 cobro tiene un pago en línea en proceso y no se avisará."
+                      : `${inProgress} cobros tienen un pago en línea en proceso y no se avisarán.`}
+                  </p>
+                )}
+                <Button className="w-full gap-2" disabled={notifyLoading || !sendable.length} onClick={() => sendChargeNotices(sendable)}>
+                  {notifyLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                  Enviar avisos
+                </Button>
+              </>
+            );
+          })()}
         </DialogContent>
       </Dialog>
 
