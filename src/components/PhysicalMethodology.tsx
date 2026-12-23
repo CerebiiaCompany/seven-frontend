@@ -121,8 +121,9 @@ const PillarTick = ({ x, y, textAnchor, payload, data }: {
   payload?: { value: string };
   data: { attr: string; value: number }[];
 }) => (
+  // El de arriba (el único centrado) sube para dejar libre el "100" de la escala.
   <text x={x} y={y} textAnchor={textAnchor} fontSize={11} fill="hsl(var(--muted-foreground))">
-    <tspan x={x} dy="-0.4em">{payload?.value}</tspan>
+    <tspan x={x} dy={textAnchor === "middle" ? "-2em" : "-0.4em"}>{payload?.value}</tspan>
     <tspan x={x} dy="1.25em" fontWeight={700} fill="hsl(var(--foreground))">
       {data.find((d) => d.attr === payload?.value)?.value ?? "—"}%
     </tspan>
@@ -131,9 +132,8 @@ const PillarTick = ({ x, y, textAnchor, payload, data }: {
 
 /**
  * Triángulo por pilares (0-100 %), con el valor de cada eje escrito. La escala
- * va entre dos ejes para no taparse con el nombre del pilar. `reference`
- * dibuja la media de la categoría: por la fórmula, un valor igual a la media
- * da siempre 50 %.
+ * va sobre el eje vertical, hacia el primer pilar. `reference` dibuja la media
+ * de la categoría: por la fórmula, un valor igual a la media da siempre 50 %.
  */
 const PillarRadar = ({ data, height = 220, reference = false }: {
   data: { attr: string; value: number }[];
@@ -141,10 +141,10 @@ const PillarRadar = ({ data, height = 220, reference = false }: {
   reference?: boolean;
 }) => (
   <ResponsiveContainer width="100%" height={height}>
-    <RadarChart data={data.map((d) => ({ ...d, reference: CATEGORY_MEAN }))} outerRadius="68%">
+    <RadarChart data={data.map((d) => ({ ...d, reference: CATEGORY_MEAN }))} cy="58%" outerRadius="68%">
       <PolarGrid stroke="hsl(var(--border))" />
       <PolarAngleAxis dataKey="attr" tick={<PillarTick data={data} />} />
-      <PolarRadiusAxis angle={30} domain={[0, 100]} tickCount={5} axisLine={false} tick={{ fontSize: 9, fill: "hsl(var(--muted-foreground))" }} />
+      <PolarRadiusAxis angle={90} domain={[0, 100]} tick={{ fontSize: 9, fill: "hsl(var(--muted-foreground))" }} />
       <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(v: number, name: string) => [`${v}%`, name]} />
       {reference && (
         <Radar name="Media de la categoría" dataKey="reference" stroke="hsl(var(--muted-foreground))" strokeDasharray="4 4" fill="none" />
