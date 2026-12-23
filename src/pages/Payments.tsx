@@ -19,13 +19,14 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/lib/api";
+import { fetchAllPages } from "@/lib/pagination";
 import { useAuth } from "@/contexts/AuthContext";
 
 // ---------------------------------------------------------------------------
 // Tipos que coinciden con el backend
 // ---------------------------------------------------------------------------
 
-export type PaymentType = "monthly" | "enrollment" | "custom";
+export type PaymentType = "monthly" | "enrollment" | "custom" | "premium";
 export type PaymentStatus = "pending" | "approved" | "declined" | "voided" | "error";
 export type PaymentMethod = "wompi" | "cash" | "transfer";
 type MembershipState = "al_dia" | "mora";
@@ -148,6 +149,7 @@ const typeLabels: Record<PaymentType, string> = {
   monthly: "Mensualidad",
   enrollment: "Matrícula",
   custom: "Personalizado",
+  premium: "Contenido Premium",
 };
 
 const methodLabels: Record<PaymentMethod, string> = {
@@ -295,14 +297,8 @@ export default function Payments() {
   }, []);
 
   const loadPayments = useCallback(() =>
-    api.get<{ results?: Payment[] } | Payment[]>("/payments/?page_size=500")
-      .then((res) => {
-        const raw = res.data;
-        const list = Array.isArray(raw)
-          ? raw
-          : (raw as { results?: Payment[] }).results ?? [];
-        setPayments(list);
-      })
+    fetchAllPages<Payment>("/payments/")
+      .then(setPayments)
       .catch(() => toast.error("No se pudieron cargar los pagos"))
       .finally(() => setLoadingPayments(false)), []);
 
@@ -487,7 +483,11 @@ export default function Payments() {
   };
 
   const voidManualPayment = async (payment: Payment) => {
-    if (!window.confirm(`¿Anular el pago ${payment.reference}? Los meses volverán a quedar pendientes.`)) return;
+    const effect =
+      payment.type === "premium" ? "El deportista perderá los meses de Premium que otorgó."
+      : payment.type === "monthly" ? "Los meses volverán a quedar pendientes."
+      : "El cobro dejará de contar como pagado.";
+    if (!window.confirm(`¿Anular el pago ${payment.reference}? ${effect}`)) return;
     setVoidingId(payment.id);
     try {
       await api.post(`/payments/${payment.id}/void/`, {});
@@ -499,6 +499,68 @@ export default function Payments() {
       setVoidingId(null);
     }
   };
+
+  /** Cobros sueltos (personalizados o Premium), con su registro en efectivo/transferencia */
+  const chargesTable = (type: "custom" | "premium") => (
+    <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Concepto</TableHead>
+            <TableHead>Deportista</TableHead>
+            <TableHead>Monto</TableHead>
+            <TableHead>Estado</TableHead>
+            <TableHead>Referencia</TableHead>
+            <TableHead className="text-right">Acción</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {payments
+            .filter((p) => p.type === type)
+            // Un plan Premium cambiado por otro antes de pagarlo no aporta nada aquí
+            .filter((p) => p.type !== "premium" || p.status !== "voided" || p.paid_at)
+            .map((p) => ({
+              ...p,
+              // Por pagar: pendiente sin pago en línea en curso, o rechazado
+              payable: (p.status === "pending" && !p.wompi_id) || p.status === "declined" || p.status === "error",
+            }))
+            .map((p) => (
+              <TableRow key={p.id}>
+                <TableCell className="font-medium">{p.concept}</TableCell>
+                <TableCell>{p.player.full_name}</TableCell>
+                <TableCell className="font-semibold">{money(p.amount)}</TableCell>
+                <TableCell>
+                  <Badge className={statusColors[p.status]}>{p.status_display}</Badge>
+                </TableCell>
+                <TableCell className="font-mono text-xs text-muted-foreground">{p.reference}</TableCell>
+                <TableCell className="text-right whitespace-nowrap">
+                  {p.payable && players.some((pl) => pl.id === p.player.id) && (
+                    <Button
+                      size="sm" variant="outline" className="gap-1 mr-1"
+                      onClick={() => openManual(players.find((pl) => pl.id === p.player.id)!, p)}
+                    >
+                      <Banknote className="w-3.5 h-3.5" />Registrar pago
+                    </Button>
+                  )}
+                  {p.payable && type === "custom" && (
+                    <Button
+                      size="sm" variant="ghost" className="gap-1"
+                      disabled={notifyingId === p.id}
+                      onClick={() => notifyCustomCharge(p)}
+                    >
+                      {notifyingId === p.id
+                        ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        : <Send className="w-3.5 h-3.5" />}
+                      Notificar
+                    </Button>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+        </TableBody>
+      </Table>
+    </div>
+  );
 
   // ---- exportar CSV ----
   const exportPlayers = () =>
@@ -705,6 +767,7 @@ export default function Payments() {
                 <TabsTrigger value="memberships">Membresías</TabsTrigger>
                 <TabsTrigger value="enrollments">Matrículas</TabsTrigger>
                 <TabsTrigger value="custom">Personalizados</TabsTrigger>
+                <TabsTrigger value="premium">Premium</TabsTrigger>
                 <TabsTrigger value="history">Historial</TabsTrigger>
               </TabsList>
 
@@ -902,62 +965,20 @@ export default function Payments() {
                       <Plus className="w-4 h-4" />Nuevo
                     </Button>
                   </div>
-                  <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Concepto</TableHead>
-                          <TableHead>Deportista</TableHead>
-                          <TableHead>Monto</TableHead>
-                          <TableHead>Estado</TableHead>
-                          <TableHead>Referencia</TableHead>
-                          <TableHead className="text-right">Acción</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {payments
-                          .filter((p) => p.type === "custom")
-                          .map((p) => ({
-                            ...p,
-                            // Por pagar: pendiente sin pago en línea en curso, o rechazado
-                            payable: (p.status === "pending" && !p.wompi_id) || p.status === "declined" || p.status === "error",
-                          }))
-                          .map((p) => (
-                            <TableRow key={p.id}>
-                              <TableCell className="font-medium">{p.concept}</TableCell>
-                              <TableCell>{p.player.full_name}</TableCell>
-                              <TableCell className="font-semibold">{money(p.amount)}</TableCell>
-                              <TableCell>
-                                <Badge className={statusColors[p.status]}>{p.status_display}</Badge>
-                              </TableCell>
-                              <TableCell className="font-mono text-xs text-muted-foreground">{p.reference}</TableCell>
-                              <TableCell className="text-right whitespace-nowrap">
-                                {p.payable && players.some((pl) => pl.id === p.player.id) && (
-                                  <Button
-                                    size="sm" variant="outline" className="gap-1 mr-1"
-                                    onClick={() => openManual(players.find((pl) => pl.id === p.player.id)!, p)}
-                                  >
-                                    <Banknote className="w-3.5 h-3.5" />Registrar pago
-                                  </Button>
-                                )}
-                                {p.payable && (
-                                  <Button
-                                    size="sm" variant="ghost" className="gap-1"
-                                    disabled={notifyingId === p.id}
-                                    onClick={() => notifyCustomCharge(p)}
-                                  >
-                                    {notifyingId === p.id
-                                      ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                      : <Send className="w-3.5 h-3.5" />}
-                                    Notificar
-                                  </Button>
-                                )}
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                      </TableBody>
-                    </Table>
+                  {chargesTable("custom")}
+                </Card>
+              </TabsContent>
+
+              {/* ── PREMIUM ── */}
+              <TabsContent value="premium">
+                <Card className="p-4 sm:p-6">
+                  <div className="mb-4">
+                    <h2 className="font-display font-semibold text-lg">Contenido Premium</h2>
+                    <p className="text-sm text-muted-foreground">
+                      Planes que eligen los deportistas en Contenido. Uno pendiente no cuenta como deuda.
+                    </p>
                   </div>
+                  {chargesTable("premium")}
                 </Card>
               </TabsContent>
 

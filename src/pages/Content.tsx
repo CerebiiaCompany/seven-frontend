@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AxiosProgressEvent } from "axios";
 import api from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { apiErrorMessage } from "@/lib/apiError";
 import { DashboardLayout } from "@/components/DashboardLayout";
+import { PremiumDialog, PremiumSummary, type PremiumStatus } from "@/components/PremiumDialog";
 import { UploadProgress } from "@/components/UploadProgress";
 import { VideoThumbnail } from "@/components/VideoThumbnail";
 import { Badge } from "@/components/ui/badge";
@@ -11,7 +12,6 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -34,7 +34,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Video, Play, Lock, Search, Upload, Trash2, Check, Zap, Shield, Loader2 } from "lucide-react";
+import { Video, Play, Lock, Search, Upload, Trash2, Loader2, Clock, AlertCircle } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
@@ -49,7 +49,7 @@ interface MediaAsset {
   title: string;
   description: string;
   category: MediaCategory;
-  /** `null` si no hay archivo o si es premium y quien consulta es un jugador. */
+  /** `null` si no hay archivo o si es premium y el jugador no tiene un plan vigente. */
   video: string | null;
   premium: boolean;
   views: number;
@@ -111,18 +111,11 @@ const deleteMediaAsset = async (id: string) => {
   await api.delete(`/content/videos/${id}/`);
 };
 
-const PLANS = [
-  { name: "Mensual", price: "$29.900", period: "/mes", popular: false },
-  { name: "Semestral", price: "$24.900", period: "/mes", popular: true, save: "Ahorra 17%" },
-  { name: "Anual", price: "$19.900", period: "/mes", popular: false, save: "Ahorra 33%" },
-];
-
-const PREMIUM_FEATURES = [
-  "Acceso a todos los videos premium",
-  "Análisis tácticos exclusivos",
-  "Rutinas de entrenamiento avanzadas",
-  "Soporte prioritario",
-];
+/** Cada cuánto se consulta un pago que sigue en proceso. */
+const PROCESSING_POLL_MS = 10_000;
+// La URL de un premium caduca a las horas: una pestaña que lleva rato abierta
+// recarga la lista al volver a ella.
+const ASSETS_MAX_AGE_MS = 60 * 60 * 1000;
 
 const GRID_CLASS = "grid grid-cols-1 gap-x-5 gap-y-8 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4";
 
@@ -137,10 +130,10 @@ const formatDate = (iso: string) =>
 const formatViews = (views: number) =>
   `${views.toLocaleString("es-CO")} ${views === 1 ? "vista" : "vistas"}`;
 
-function PremiumBadge({ className }: { className?: string }) {
+function PremiumBadge({ locked, className }: { locked: boolean; className?: string }) {
   return (
     <Badge variant="outline" className={cn("shrink-0 gap-1 border-transparent bg-black/75 text-white", className)}>
-      <Lock className="h-3 w-3 text-primary" />
+      {locked && <Lock className="h-3 w-3 text-primary" />}
       Premium
     </Badge>
   );
@@ -148,22 +141,23 @@ function PremiumBadge({ className }: { className?: string }) {
 
 interface VideoCardProps {
   item: MediaAsset;
+  locked: boolean;
   onOpen: () => void;
   /** Solo para quien gestiona el contenido; sin él la tarjeta es de consulta. */
   onDelete?: () => void;
 }
 
-function VideoCard({ item, onOpen, onDelete }: VideoCardProps) {
+function VideoCard({ item, locked, onOpen, onDelete }: VideoCardProps) {
   return (
     <li className="group relative min-w-0">
       <div className="relative aspect-video overflow-hidden rounded-lg border border-border transition-colors group-hover:border-primary/60">
         <VideoThumbnail src={item.video} />
         <div className="absolute inset-0 flex items-center justify-center">
           <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/65 text-white transition-colors group-hover:bg-primary group-hover:text-primary-foreground">
-            {item.premium ? <Lock className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current" />}
+            {locked ? <Lock className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current" />}
           </span>
         </div>
-        {item.premium && <PremiumBadge className="absolute left-2 top-2" />}
+        {item.premium && <PremiumBadge locked={locked} className="absolute left-2 top-2" />}
       </div>
 
       <div className="mt-3 space-y-1.5">
@@ -204,37 +198,6 @@ function VideoCard({ item, onOpen, onDelete }: VideoCardProps) {
   );
 }
 
-/** Al montarse con cada apertura del diálogo, siempre arranca en Semestral. */
-function PremiumPlans() {
-  const [selected, setSelected] = useState("Semestral");
-  return (
-    <RadioGroup value={selected} onValueChange={setSelected} aria-label="Plan" className="gap-2">
-      {PLANS.map((plan) => (
-        <Label
-          key={plan.name}
-          className={cn(
-            "flex min-h-16 cursor-pointer items-center gap-3 rounded-lg border p-3 transition-colors",
-            selected === plan.name ? "border-primary bg-primary/5" : "border-border hover:border-primary/40",
-          )}
-        >
-          <RadioGroupItem value={plan.name} className="shrink-0" />
-          <span className="min-w-0 flex-1 space-y-1">
-            <span className="flex flex-wrap items-center gap-2 text-sm font-semibold text-foreground">
-              {plan.name}
-              {plan.popular && <Badge className="py-0 text-[11px]">Popular</Badge>}
-            </span>
-            {plan.save && <span className="block text-xs text-primary">{plan.save}</span>}
-          </span>
-          <span className="shrink-0 text-right">
-            <span className="text-lg font-bold text-foreground">{plan.price}</span>
-            <span className="text-xs font-normal text-muted-foreground">{plan.period}</span>
-          </span>
-        </Label>
-      ))}
-    </RadioGroup>
-  );
-}
-
 export default function Content() {
   const { user } = useAuth();
   // El jugador solo consulta (el backend aplica la misma regla).
@@ -248,6 +211,12 @@ export default function Content() {
   const [activeCategory, setActiveCategory] = useState(ALL_CATEGORIES);
   const [activeTab, setActiveTab] = useState("all");
 
+  const isPlayer = user?.role === "player";
+  /** Plan Premium del jugador; `null` si no ha cargado. */
+  const [premium, setPremium] = useState<PremiumStatus | null>(null);
+  const [plansOpen, setPlansOpen] = useState(false);
+  /** Resultado de la verificación al volver del pago */
+  const [paymentReturn, setPaymentReturn] = useState<"verifying" | "failed" | null>(null);
   const [selectedItem, setSelectedItem] = useState<MediaAsset | null>(null);
   const [playingItem, setPlayingItem] = useState<MediaAsset | null>(null);
   // Reproductor cuya vista ya se contó. Cada apertura monta un <video> nuevo, así
@@ -268,7 +237,9 @@ export default function Content() {
     video: null as File | null,
   });
 
-  const loadAssets = async () => {
+  const assetsLoadedAt = useRef(0);
+  const loadAssets = useCallback(async () => {
+    assetsLoadedAt.current = Date.now();
     try {
       const data = await listMediaAssets();
       setAssets(data);
@@ -279,11 +250,89 @@ export default function Content() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadAssets();
-  }, []);
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && Date.now() - assetsLoadedAt.current > ASSETS_MAX_AGE_MS) loadAssets();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [loadAssets]);
+
+  const activeUntil = useRef<string | null>();
+  const loadPremium = useCallback(async () => {
+    try {
+      const { data } = await api.get<PremiumStatus>("/payments/me/premium/");
+      setPremium(data);
+      // Se activó, se renovó o venció con la página abierta: los premium pasan
+      // de bloqueados a disponibles (o al revés) sin volver a entrar.
+      if (activeUntil.current !== undefined && activeUntil.current !== data.active_until) loadAssets();
+      activeUntil.current = data.active_until;
+    } catch {
+      // Se conserva el último estado; sin ninguno, el diálogo ofrece reintentar.
+    }
+  }, [loadAssets]);
+
+  useEffect(() => {
+    if (!isPlayer) return;
+    loadPremium();
+    // La pasarela vuelve a /content?id=<transacción>. El backend la consulta (no
+    // se confía en la URL) y, si está aprobada, activa el plan.
+    const transactionId = new URLSearchParams(window.location.search).get("id");
+    if (transactionId) {
+      window.history.replaceState(null, "", window.location.pathname);
+      setPaymentReturn("verifying");
+      api.post<{ status: string }>("/payments/me/verify/", { transaction_id: transactionId })
+        .then(({ data }) => {
+          setPaymentReturn(null);
+          if (data.status === "approved") {
+            toast({ title: "¡Pago aprobado!", description: "Ya puedes ver los videos premium." });
+          } else if (data.status === "pending") {
+            toast({ title: "Pago en proceso", description: "Aún no se confirma la transacción." });
+          } else {
+            setPaymentReturn("failed");
+            toast({ title: "El pago no fue aprobado", description: "Puedes intentarlo de nuevo.", variant: "destructive" });
+          }
+        })
+        .catch((error) => {
+          setPaymentReturn(null);
+          toast({
+            title: "No pudimos verificar el pago",
+            description: apiErrorMessage(error, "Lo confirmaremos en unos momentos."),
+            variant: "destructive",
+          });
+        })
+        .finally(loadPremium);
+    }
+    // El pago se abre en otra pestaña: al volver a esta refrescamos el plan.
+    const onVisible = () => { if (document.visibilityState === "visible") loadPremium(); };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [isPlayer, loadPremium]);
+
+  const processing = premium?.charge?.processing ?? false;
+  useEffect(() => {
+    if (!processing) return;
+    const timer = window.setInterval(loadPremium, PROCESSING_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [processing, loadPremium]);
+
+  const isLocked = (item: MediaAsset) => item.premium && !item.video && !canManage && !premium?.active;
+  const showPlans = (item: MediaAsset | null) => {
+    setSelectedItem(item);
+    setPlansOpen(true);
+  };
+  const paymentNotice =
+    paymentReturn === "verifying" ? { icon: Loader2, text: "Verificando tu pago..." }
+    : processing ? { icon: Clock, text: "Tu pago está en verificación. Los videos se desbloquean apenas se confirme." }
+    : paymentReturn === "failed" ? { icon: AlertCircle, text: "El pago no fue aprobado. Puedes intentarlo de nuevo." }
+    : null;
 
   const filtered = assets.filter((item) => {
     const matchesSearch =
@@ -386,7 +435,23 @@ export default function Content() {
               Subir Contenido
             </Button>
           )}
+          {premium && (premium.active_until || premiumCount > 0) && (
+            <PremiumSummary premium={premium} onShowPlans={() => showPlans(null)} />
+          )}
         </div>
+
+        {paymentNotice && (
+          <p role="status" className="flex items-center gap-3 rounded-lg border border-border bg-card p-3 text-sm text-foreground">
+            <paymentNotice.icon
+              className={cn(
+                "h-4 w-4 shrink-0 text-muted-foreground",
+                paymentNotice.icon === Loader2 && "animate-spin",
+                paymentNotice.icon === AlertCircle && "text-destructive",
+              )}
+            />
+            {paymentNotice.text}
+          </p>
+        )}
 
         {/* Stats */}
         {canManage && (
@@ -471,7 +536,8 @@ export default function Content() {
               <VideoCard
                 key={item.id}
                 item={item}
-                onOpen={() => (item.premium ? setSelectedItem(item) : setPlayingItem(item))}
+                locked={isLocked(item)}
+                onOpen={() => (isLocked(item) ? showPlans(item) : setPlayingItem(item))}
                 onDelete={canManage ? () => setDeletingItem(item) : undefined}
               />
             ))}
@@ -609,7 +675,7 @@ export default function Content() {
           </DialogContent>
         </Dialog>
 
-        {/* Dialog: reproducir video (contenido no premium) */}
+        {/* Dialog: reproducir video */}
         <Dialog open={!!playingItem} onOpenChange={(open) => !open && setPlayingItem(null)}>
           <DialogContent className={cn(DIALOG_CLASS, "sm:max-w-3xl")}>
             <DialogHeader className="pr-6 text-left">
@@ -639,63 +705,30 @@ export default function Content() {
           </DialogContent>
         </Dialog>
 
-        {/* Premium Unlock Dialog */}
-        <Dialog open={!!selectedItem} onOpenChange={(open) => !open && setSelectedItem(null)}>
-          <DialogContent className={cn(DIALOG_CLASS, "sm:max-w-md")}>
-            <DialogHeader className="pr-6 text-left">
-              <DialogTitle className="flex items-center gap-2 text-foreground">
-                <Lock className="h-5 w-5 text-primary" />
-                Contenido Premium
-              </DialogTitle>
-              <DialogDescription>
-                Desbloquea acceso completo a todo el contenido exclusivo
-              </DialogDescription>
-            </DialogHeader>
-
-            {selectedItem && (
-              <div className="space-y-4">
-                {/* Selected content preview */}
-                <div className="flex items-center gap-3 rounded-lg border border-border bg-card p-2.5">
-                  <div className="relative aspect-video w-24 shrink-0 overflow-hidden rounded-md">
-                    <VideoThumbnail src={selectedItem.video} />
-                  </div>
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <p className="line-clamp-2 text-sm font-semibold leading-snug text-foreground [overflow-wrap:anywhere]">
-                      {selectedItem.title}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs text-muted-foreground">{CATEGORY_LABEL[selectedItem.category]}</span>
-                      <PremiumBadge />
-                    </div>
-                  </div>
-                </div>
-
-                <PremiumPlans />
-
-                {/* Features */}
-                <ul className="space-y-2 py-1">
-                  {PREMIUM_FEATURES.map((feature) => (
-                    <li key={feature} className="flex items-center gap-2 text-sm text-muted-foreground">
-                      <Check className="h-4 w-4 shrink-0 text-primary" />
-                      {feature}
-                    </li>
-                  ))}
-                </ul>
-
-                {/* TODO: sin acción hasta que exista un cobro de suscripciones. */}
-                <Button className="w-full gap-2" size="lg">
-                  <Zap className="h-4 w-4" />
-                  Suscribirse Ahora
-                </Button>
-
-                <p className="flex items-center justify-center gap-1 text-xs text-muted-foreground">
-                  <Shield className="h-3 w-3" />
-                  Pago seguro · Cancela cuando quieras
-                </p>
+        <PremiumDialog
+          open={plansOpen}
+          onClose={() => setPlansOpen(false)}
+          premium={premium}
+          onRefresh={loadPremium}
+          className={DIALOG_CLASS}
+        >
+          {selectedItem && (
+            <div className="flex items-center gap-3 rounded-lg border border-border bg-card p-2.5">
+              <div className="relative aspect-video w-24 shrink-0 overflow-hidden rounded-md">
+                <VideoThumbnail src={selectedItem.video} />
               </div>
-            )}
-          </DialogContent>
-        </Dialog>
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="line-clamp-2 text-sm font-semibold leading-snug text-foreground [overflow-wrap:anywhere]">
+                  {selectedItem.title}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-muted-foreground">{CATEGORY_LABEL[selectedItem.category]}</span>
+                  <PremiumBadge locked />
+                </div>
+              </div>
+            </div>
+          )}
+        </PremiumDialog>
 
         {/* Confirmar eliminación */}
         <AlertDialog open={!!deletingItem} onOpenChange={(open) => !open && setDeletingItem(null)}>

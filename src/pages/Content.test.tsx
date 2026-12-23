@@ -194,15 +194,119 @@ describe("Contenido: biblioteca", () => {
     expect(screen.queryByRole("button", { name: /Eliminar/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/vistas/i)).not.toBeInTheDocument();
   });
+});
 
-  it("un premium abre los planes con Semestral elegido y deja cambiar de plan", async () => {
-    vi.mocked(api.get).mockResolvedValue({ data: [asset("1", true)] });
+const plan = (id: string, name: string, months: number, total: number, savings: number, ends_on: string) => ({
+  id, name, months, total_in_cents: total, monthly_in_cents: total / months, savings_percent: savings, ends_on,
+});
+const premiumStatus = (over = {}) => ({
+  active: false, active_until: null, days_left: null, charge: null,
+  plans: [
+    plan("mensual", "Mensual", 1, 2990000, 0, "2027-01-23"),
+    plan("semestral", "Semestral", 6, 14940000, 17, "2027-06-23"),
+    plan("anual", "Anual", 12, 23880000, 33, "2027-12-23"),
+  ],
+  ...over,
+});
+const ACTIVE = { active: true, active_until: "2027-06-23", days_left: 180 };
+
+describe("Contenido: Premium", () => {
+  let status: ReturnType<typeof premiumStatus>;
+  let videos: unknown[];
+  const calls = (url: string) => vi.mocked(api.get).mock.calls.filter(([called]) => called === url).length;
+
+  beforeEach(() => {
+    role = "player";
+    status = premiumStatus();
+    videos = [asset("1", true)];
+    vi.mocked(api.get).mockImplementation(async (url) => ({
+      data: url === "/payments/me/premium/" ? status : videos,
+    }));
+    window.history.replaceState(null, "", "/content");
+  });
+
+  it("muestra el total y la vigencia del plan elegido, y al pagar solo envía el plan", async () => {
+    const tab = { location: { href: "" }, close: vi.fn() };
+    vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+    vi.mocked(api.post).mockResolvedValue({ data: { checkout_url: "https://pago.test/x" } });
+    render(<Content />);
+    await screen.findByRole("button", { name: "Ver planes Premium" });
+    fireEvent.click(screen.getByRole("button", { name: "Video 1" }));
+
+    const dialog = screen.getByRole("dialog");
+    expect(screen.getByRole("radio", { name: /Semestral/ })).toBeChecked();
+    expect(within(dialog).getByText("Total a pagar").nextSibling).toHaveTextContent("$149.400");
+    fireEvent.click(screen.getByRole("radio", { name: /Anual/ }));
+    expect(within(dialog).getByText("Total a pagar").nextSibling).toHaveTextContent("$238.800");
+    expect(within(dialog).getByText("Premium hasta").nextSibling).toHaveTextContent("23 de dic de 2027");
+    expect(dialog).toHaveTextContent("Pago único, sin renovación automática");
+    expect(dialog).not.toHaveTextContent(/wompi|cancela|soporte/i);
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Pagar" })));
+    expect(api.post).toHaveBeenCalledWith("/payments/me/premium-checkout/", { plan: "anual" });
+    expect(tab.location.href).toBe("https://pago.test/x");
+  });
+
+  it("al volver con el pago aprobado desbloquea los videos sin volver a entrar", async () => {
+    window.history.replaceState(null, "", "/content?id=txn-1");
+    vi.mocked(api.post).mockImplementation(async () => {
+      status = premiumStatus(ACTIVE);
+      videos = [{ ...asset("1", true), video: "https://api.test/v" }];
+      return { data: { status: "approved" } };
+    });
+    render(<Content />);
+    expect(await screen.findByText("Premium hasta 23 de jun de 2027")).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledWith("/payments/me/verify/", { transaction_id: "txn-1" });
+    expect(window.location.search).toBe("");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Renovar" })).not.toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Video 1" }));
+    await waitFor(() => expect(document.querySelector("[role=dialog] video")).toHaveAttribute("src", "https://api.test/v"));
+  });
+
+  it.each([
+    ["pending", "Tu pago está en verificación"],
+    ["declined", "El pago no fue aprobado"],
+  ])("al volver con el pago %s lo dice y no desbloquea", async (result, text) => {
+    window.history.replaceState(null, "", "/content?id=txn-1");
+    vi.mocked(api.post).mockImplementation(async () => {
+      status = premiumStatus({ charge: { plan: "anual", status: result, processing: result === "pending" } });
+      return { data: { status: result } };
+    });
+    render(<Content />);
+    await waitFor(() => expect(screen.getByText(new RegExp(text))).toBeInTheDocument());
+    fireEvent.click(await screen.findByRole("button", { name: "Video 1" }));
+    const pay = screen.getByRole("button", { name: "Pagar" });
+    if (result === "pending") expect(pay).toBeDisabled();
+    else expect(pay).toBeEnabled();
+  });
+
+  it("ofrece renovar cerca del vencimiento", async () => {
+    status = premiumStatus({ ...ACTIVE, days_left: 7 });
+    render(<Content />);
+    fireEvent.click(await screen.findByRole("button", { name: "Renovar" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("se suma desde esa fecha");
+  });
+
+  it("si vence con la página abierta, vuelve a bloquear", async () => {
+    status = premiumStatus(ACTIVE);
+    render(<Content />);
+    await screen.findByText(/Premium hasta/);
+    const before = calls("/content/videos/");
+    status = premiumStatus();
+    await act(async () => { fireEvent.focus(window); });
+    expect(calls("/content/videos/")).toBe(before + 1);
+    expect(screen.queryByText(/Premium hasta/)).not.toBeInTheDocument();
+  });
+
+  it.each(["admin", "aux_admin"])("%s reproduce el premium sin ver planes", async (staffRole) => {
+    role = staffRole;
+    videos = [{ ...asset("1", true), video: "https://api.test/v" }];
     render(<Content />);
     fireEvent.click(await screen.findByRole("button", { name: "Video 1" }));
-
-    expect(screen.getByRole("radio", { name: /Semestral/ })).toBeChecked();
-    fireEvent.click(screen.getByRole("radio", { name: /Anual/ }));
-    expect(screen.getByRole("radio", { name: /Anual/ })).toBeChecked();
-    expect(screen.getByRole("radio", { name: /Semestral/ })).not.toBeChecked();
+    expect(screen.getByRole("dialog").querySelector("video")).toHaveAttribute("src", "https://api.test/v");
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    expect(calls("/payments/me/premium/")).toBe(0);
   });
 });

@@ -3,7 +3,7 @@ import type { ComponentType, CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import {
-  Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
+  Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import { FileDown, LoaderCircle, Pencil, Plus, Scale, Search, Trash2, TrendingDown, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
@@ -22,21 +22,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import api from "@/lib/api";
 import {
   EXPENSE_CATEGORIES, EXPENSE_PAYMENT_METHODS, expenseCategoryLabel, expenseMethodLabel,
-  useDeleteExpense, useExpenses, useSaveExpense,
+  balanceFor, compactMoney, incomeByType, money, useDeleteExpense, useExpenses, useSaveExpense,
   type Expense, type ExpenseCategory, type ExpensePaymentMethod,
 } from "@/lib/finance";
+import { fetchAllPages } from "@/lib/pagination";
 import type { Payment } from "@/pages/Payments";
 
 const MONTH_LABELS = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
 const CHART_COLORS = ["--kpi-green", "--kpi-blue", "--kpi-amber", "--kpi-red", "--primary", "--muted-foreground"];
-const INCOME_TYPES = [
-  { type: "monthly", label: "Mensualidades" },
-  { type: "enrollment", label: "Matrículas" },
-  { type: "custom", label: "Personalizados" },
-] as const;
 
 const tooltipStyle: CSSProperties = {
   background: "hsl(var(--card))",
@@ -44,9 +39,6 @@ const tooltipStyle: CSSProperties = {
 };
 
 const pad = (n: number) => String(n).padStart(2, "0");
-const money = (n: number) => `$${n.toLocaleString("es-CO")}`;
-const compactMoney = (n: number) =>
-  Math.abs(n) >= 1000000 ? `$${(n / 1000000).toFixed(1)}M` : `$${Math.round(n / 1000)}K`;
 
 const localDateKey = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 
@@ -81,19 +73,6 @@ function extractErrorMessage(error: unknown, fallback: string): string {
 // Clave antigua: los egresos vivían solo en este navegador. Ahora salen de la
 // API; se borra la copia local para no dejar datos huérfanos.
 const LEGACY_EXPENSES_STORAGE_KEY = "sf_expenses";
-
-const fetchPayments = async (): Promise<Payment[]> => {
-  const { data } = await api.get<{ results?: Payment[] } | Payment[]>("/payments/", { params: { page_size: 500 } });
-  return Array.isArray(data) ? data : data.results ?? [];
-};
-
-const balanceFor = (prefix: string, payments: Payment[], expenses: Expense[]) => {
-  const income = payments
-    .filter((p) => p.status === "approved" && (p.paid_at ?? p.created_at).startsWith(prefix))
-    .reduce((sum, p) => sum + p.amount, 0);
-  const expense = expenses.filter((e) => e.date.startsWith(prefix)).reduce((sum, e) => sum + e.amount, 0);
-  return { income, expenses: expense, net: income - expense };
-};
 
 const exportExpenses = (expenses: Expense[]) => {
   const rows: (string | number)[][] = [
@@ -140,7 +119,10 @@ export default function Finance() {
 
   const expensesQuery = useExpenses(year);
   const expenses = expensesQuery.data ?? [];
-  const paymentsQuery = useQuery({ queryKey: ["payments", "finance"], queryFn: fetchPayments });
+  const paymentsQuery = useQuery({
+    queryKey: ["payments", "finance"],
+    queryFn: () => fetchAllPages<Payment>("/payments/", { status: "approved" }),
+  });
   const payments = paymentsQuery.data ?? [];
   const saveMutation = useSaveExpense();
   const deleteMutation = useDeleteExpense();
@@ -163,7 +145,7 @@ export default function Finance() {
 
   const monthlyRows = MONTH_LABELS.map((label, index) => {
     const balance = balanceFor(`${year}-${pad(index + 1)}`, payments, expenses);
-    return { label, Ingresos: balance.income, Egresos: balance.expenses, Neto: balance.net };
+    return { label, Ingresos: balance.income, Egresos: balance.expenses, Resultado: balance.net };
   });
 
   const expensesByCategory = EXPENSE_CATEGORIES
@@ -172,14 +154,6 @@ export default function Finance() {
       value: expenses.filter((e) => e.date.startsWith(month) && e.category === category).reduce((sum, e) => sum + e.amount, 0),
     }))
     .filter((c) => c.value);
-
-  const incomeByType = INCOME_TYPES.map(({ type, label }) => ({
-    type,
-    label,
-    value: payments
-      .filter((p) => p.status === "approved" && p.type === type && (p.paid_at ?? p.created_at).startsWith(month))
-      .reduce((sum, p) => sum + p.amount, 0),
-  }));
 
   const filteredExpenses = expenses
     .filter((e) => `${e.concept} ${e.provider} ${e.notes}`.toLowerCase().includes(search.toLowerCase())
@@ -282,7 +256,7 @@ export default function Finance() {
             <div className="grid lg:grid-cols-2 gap-4">
               <Card className="p-5">
                 <h3 className="font-semibold mb-3">Ingresos por tipo</h3>
-                {incomeByType.map((row) => (
+                {incomeByType(month, payments).map((row) => (
                   <div key={row.type} className="flex justify-between py-2 border-b border-border/50 text-sm">
                     <span>{row.label}</span>
                     <span className="font-semibold">{money(row.value)}</span>
@@ -320,27 +294,30 @@ export default function Finance() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
               <KpiCard label={`Ingresos ${year}`} value={yearBalance.income} icon={TrendingUp} color="--kpi-green" />
               <KpiCard label={`Egresos ${year}`} value={yearBalance.expenses} icon={TrendingDown} color="--kpi-red" />
-              <KpiCard label={`Utilidad ${year}`} value={yearBalance.net} icon={Scale} color="--kpi-blue" />
+              <KpiCard label={`${yearBalance.net < 0 ? "Pérdida" : "Utilidad"} ${year}`} value={yearBalance.net} icon={Scale} color="--kpi-blue" />
             </div>
             <Card className="p-5">
-              <h3 className="font-semibold mb-3">Ingresos vs egresos por mes</h3>
+              <h3 className="font-semibold mb-3">Ingresos, egresos y resultado por mes</h3>
               <div className="h-72">
                 <ResponsiveContainer>
                   <BarChart data={monthlyRows}>
                     <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
                     <XAxis dataKey="label" stroke="hsl(var(--muted-foreground))" fontSize={11} />
-                    <YAxis tickFormatter={compactMoney} stroke="hsl(var(--muted-foreground))" fontSize={11} width={50} />
+                    <YAxis tickFormatter={compactMoney} stroke="hsl(var(--muted-foreground))" fontSize={11} width={60} />
                     <Tooltip formatter={(value) => money(Number(value))} contentStyle={tooltipStyle} />
                     <Legend />
+                    <ReferenceLine y={0} stroke="hsl(var(--muted-foreground))" />
                     <Bar dataKey="Ingresos" fill="hsl(var(--kpi-green))" radius={[4, 4, 0, 0]} />
                     <Bar dataKey="Egresos" fill="hsl(var(--kpi-red))" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="Resultado" fill="hsl(var(--kpi-blue))" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
             </Card>
             <Card className="p-4 sm:p-6">
               <div className="overflow-x-auto">
-                <Table>
+                {/* Compacta en el celular: el resultado debe verse sin desplazar la tabla. */}
+                <Table className="text-xs sm:text-sm [&_td]:px-1.5 [&_th]:px-1.5 sm:[&_td]:px-4 sm:[&_th]:px-4">
                   <TableHeader>
                     <TableRow>
                       <TableHead>Mes</TableHead>
@@ -355,8 +332,8 @@ export default function Finance() {
                         <TableCell>{row.label} {year}</TableCell>
                         <TableCell className="text-right">{money(row.Ingresos)}</TableCell>
                         <TableCell className="text-right">{money(row.Egresos)}</TableCell>
-                        <TableCell className={`text-right font-semibold ${row.Neto < 0 ? "text-destructive" : "text-primary"}`}>
-                          {money(row.Neto)}
+                        <TableCell className={`text-right font-semibold ${row.Resultado < 0 ? "text-destructive" : row.Resultado > 0 ? "text-primary" : ""}`}>
+                          {money(row.Resultado)}
                         </TableCell>
                       </TableRow>
                     ))}

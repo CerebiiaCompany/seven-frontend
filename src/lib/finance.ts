@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
+import type { Payment, PaymentType } from "@/pages/Payments";
 
 /**
  * Egresos del club (`/finance/expenses/`, solo rol admin).
@@ -67,6 +68,49 @@ export interface ExpenseInput {
   provider: string;
   notes: string;
 }
+
+/** El signo va antes del símbolo: "-$500.000". */
+const signed = (n: number, digits: string) => `${n < 0 ? "-" : ""}$${digits}`;
+
+export const money = (n: number) => signed(n, Math.abs(n).toLocaleString("es-CO"));
+
+export const compactMoney = (n: number) => {
+  const abs = Math.abs(n);
+  if (abs >= 1000000) return signed(n, `${(abs / 1000000).toFixed(1)}M`);
+  return n === 0 ? "$0" : signed(n, `${Math.round(abs / 1000)}K`);
+};
+
+type IncomePayment = Pick<Payment, "type" | "status" | "paid_at" | "created_at" | "amount">;
+
+/** Pagos que cuentan como ingreso de un año o mes (`AAAA` o `AAAA-MM`): aprobados, por su fecha de pago. */
+const incomeIn = (prefix: string, payments: IncomePayment[]) =>
+  payments.filter((p) => p.status === "approved" && (p.paid_at ?? p.created_at).startsWith(prefix));
+
+const sumAmounts = (items: { amount: number }[]) => items.reduce((sum, item) => sum + item.amount, 0);
+
+/** Ingresos, egresos y resultado (negativo si se gastó más) de un año o mes. */
+export const balanceFor = (prefix: string, payments: IncomePayment[], expenses: Pick<Expense, "date" | "amount">[]) => {
+  const income = sumAmounts(incomeIn(prefix, payments));
+  const expense = sumAmounts(expenses.filter((e) => e.date.startsWith(prefix)));
+  return { income, expenses: expense, net: income - expense };
+};
+
+/** Un tipo de pago nuevo sin fila aquí no compila: las filas siempre suman el total. */
+const INCOME_LABELS: Record<PaymentType, string> = {
+  monthly: "Mensualidades",
+  enrollment: "Matrículas",
+  custom: "Personalizados",
+  premium: "Contenido Premium",
+};
+
+export const incomeByType = (prefix: string, payments: IncomePayment[]) => {
+  const income = incomeIn(prefix, payments);
+  return (Object.keys(INCOME_LABELS) as PaymentType[]).map((type) => ({
+    type,
+    label: INCOME_LABELS[type],
+    value: sumAmounts(income.filter((p) => p.type === type)),
+  }));
+};
 
 const toExpense = (raw: ExpenseApi): Expense => ({ ...raw, amount: Number(raw.amount) });
 
