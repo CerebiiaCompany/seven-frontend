@@ -58,7 +58,11 @@ interface NotificationDto {
   message: string;
   training_session_id: string | null;
   /** `match_cancelled` guarda título/fecha del partido: el aviso se lee aunque el evento ya no exista. */
-  data: { selected?: boolean; match_title?: string; scheduled_at?: string; was_selected?: boolean | null };
+  data: {
+    selected?: boolean; match_title?: string; scheduled_at?: string; was_selected?: boolean | null;
+    /** `payment_due`: cobro del aviso; `period` solo viene en la matrícula. */
+    payment_id?: string; period?: string;
+  };
   is_read: boolean;
   read_at: string | null;
   created_at: string;
@@ -126,11 +130,14 @@ interface PaymentStatusDto {
     id: string; concept: string; period: string; amount_in_cents: number; paid_at: string | null;
     method?: PaymentMethod;
   } | null;
-  /** Matrícula por pagar (cobro enviado por el club); `in_progress` = Wompi aún no la confirma */
-  pending_enrollment?: {
-    id: string; concept: string; period: string; amount_in_cents: number;
-    status: OwnPaymentDto["status"]; in_progress: boolean;
-  } | null;
+  pending_enrollment?: PendingCharge | null;
+  pending_custom?: PendingCharge[];
+}
+
+/** Cobro enviado por el club y por pagar; `in_progress` = Wompi aún no lo confirma */
+interface PendingCharge {
+  id: string; concept: string; period: string; amount_in_cents: number;
+  status: OwnPaymentDto["status"]; in_progress: boolean;
 }
 
 type PaymentMethod = "wompi" | "cash" | "transfer";
@@ -216,6 +223,46 @@ const initialGoals: Goal[] = [
   { label: "Pases completados", current: 87, total: 100 },
 ];
 
+const chargeCardId = (paymentId?: string) => `cobro-${paymentId}`;
+
+function PendingChargeCard({ charge, icon: Icon, hint, paying, disabled, onPay }: {
+  charge: PendingCharge;
+  icon: typeof CreditCard;
+  /** Inicio de "… en línea, o en efectivo o por transferencia con el club." */
+  hint: string;
+  paying: boolean;
+  disabled: boolean;
+  onPay: () => void;
+}) {
+  return (
+    <Card
+      id={chargeCardId(charge.id)}
+      className="p-5 border-[hsl(var(--kpi-amber))]/40 bg-[hsl(var(--kpi-amber))]/10 flex flex-col sm:flex-row sm:items-center gap-4"
+    >
+      <div className="flex items-start gap-3 flex-1 min-w-0">
+        <Icon className="w-6 h-6 shrink-0 text-[hsl(var(--kpi-amber))]" />
+        <div className="min-w-0">
+          <p className="font-semibold break-words">{charge.concept} · Pendiente de pago</p>
+          <p className="text-2xl font-display font-bold">{moneyFromCents(charge.amount_in_cents)}</p>
+          <p className={cn("text-xs", charge.status === "pending" ? "text-muted-foreground" : "text-destructive")}>
+            {charge.in_progress
+              ? "Pago en proceso: aún no se ha confirmado."
+              : charge.status === "pending"
+                ? `${hint} en línea, o en efectivo o por transferencia con el club.`
+                : "El pago no fue aprobado. Puedes intentarlo de nuevo o pagar con el club."}
+          </p>
+        </div>
+      </div>
+      {!charge.in_progress && (
+        <Button className="gap-2" onClick={onPay} disabled={disabled}>
+          {paying ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-4 h-4" />}
+          Pagar
+        </Button>
+      )}
+    </Card>
+  );
+}
+
 export default function Family() {
   const { user } = useAuth();
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
@@ -261,9 +308,12 @@ export default function Family() {
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatusDto | null>(null);
   const [paymentStatusLoading, setPaymentStatusLoading] = useState(true);
   const [paymentStatusError, setPaymentStatusError] = useState(false);
-  const [payingWompi, setPayingWompi] = useState<"monthly" | "enrollment" | null>(null);
+  /** Lo que se está pagando: "monthly" o el id del cobro */
+  const [paying, setPaying] = useState<string | null>(null);
   const pendingEnrollment = paymentStatus?.pending_enrollment;
-  const enrollmentRef = useRef<HTMLDivElement>(null);
+  const pendingCustom = paymentStatus?.pending_custom ?? [];
+  const pendingEnrollmentIdRef = useRef<string>();
+  pendingEnrollmentIdRef.current = pendingEnrollment?.id;
   const paymentCardRef = useRef<HTMLDivElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<OwnPaymentDto[]>([]);
@@ -324,14 +374,12 @@ export default function Family() {
     };
   }, [loadPaymentStatus]);
 
-  const payWithWompi = async (what: "monthly" | "enrollment") => {
+  const pay = async (what: string, checkoutUrl: string, body?: { payment_id: string }) => {
     // Abrimos la pestaña antes del await para que el navegador no la bloquee.
     const tab = window.open("", "_blank");
-    setPayingWompi(what);
+    setPaying(what);
     try {
-      const { data } = await api.post<{ checkout_url: string }>(
-        what === "enrollment" ? "/payments/me/enrollment-checkout/" : "/payments/me/checkout/",
-      );
+      const { data } = await api.post<{ checkout_url: string }>(checkoutUrl, body);
       if (tab) {
         tab.location.href = data.checkout_url;
         toast({ title: "Se abrió el pago en una nueva pestaña", description: "El pago se confirma automáticamente." });
@@ -344,7 +392,7 @@ export default function Family() {
       toast({ title: "No se pudo iniciar el pago", description: message || "Inténtalo de nuevo más tarde.", variant: "destructive" });
       loadPaymentStatus();
     } finally {
-      setPayingWompi(null);
+      setPaying(null);
     }
   };
 
@@ -427,9 +475,14 @@ export default function Family() {
     }
     if (n.kind === "payment_due") {
       setNotificationsOpen(false);
-      // Tras refrescar: a la matrícula pendiente o, si ya se pagó, al estado de pago.
-      loadPaymentStatus().then(() => setTimeout(() =>
-        (enrollmentRef.current ?? paymentCardRef.current)?.scrollIntoView({ behavior: "smooth", block: "center" }), 100));
+      // Tras refrescar: a la tarjeta de ese cobro (la matrícula puede tener ya otro
+      // cobro del mismo año) o, si ya se pagó, al estado de pago.
+      loadPaymentStatus().then(() => setTimeout(() => {
+        const card = document.getElementById(chargeCardId(n.data.payment_id))
+          ?? (n.data.period ? document.getElementById(chargeCardId(pendingEnrollmentIdRef.current)) : null)
+          ?? paymentCardRef.current;
+        card?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 100));
       return;
     }
     const event = n.training_session_id ? events.find((e) => e.id === n.training_session_id) : undefined;
@@ -767,34 +820,21 @@ export default function Family() {
           )}
         </Card>
 
-        {/* Matrícula por pagar */}
+        {/* Matrícula y cobros personalizados por pagar */}
         {pendingEnrollment && (
-          <Card
-            ref={enrollmentRef}
-            className="p-5 border-[hsl(var(--kpi-amber))]/40 bg-[hsl(var(--kpi-amber))]/10 flex flex-col sm:flex-row sm:items-center gap-4"
-          >
-            <div className="flex items-start gap-3 flex-1 min-w-0">
-              <GraduationCap className="w-6 h-6 shrink-0 text-[hsl(var(--kpi-amber))]" />
-              <div className="min-w-0">
-                <p className="font-semibold">{pendingEnrollment.concept} · Pendiente de pago</p>
-                <p className="text-2xl font-display font-bold">{moneyFromCents(pendingEnrollment.amount_in_cents)}</p>
-                <p className={cn("text-xs", pendingEnrollment.status === "pending" ? "text-muted-foreground" : "text-destructive")}>
-                  {pendingEnrollment.in_progress
-                    ? "Pago en proceso: aún no se ha confirmado."
-                    : pendingEnrollment.status === "pending"
-                      ? "Págala en línea, o en efectivo o por transferencia con el club."
-                      : "El pago no fue aprobado. Puedes intentarlo de nuevo o pagar con el club."}
-                </p>
-              </div>
-            </div>
-            {!pendingEnrollment.in_progress && (
-              <Button className="gap-2" onClick={() => payWithWompi("enrollment")} disabled={!!payingWompi}>
-                {payingWompi === "enrollment" ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-4 h-4" />}
-                Pagar
-              </Button>
-            )}
-          </Card>
+          <PendingChargeCard
+            charge={pendingEnrollment} icon={GraduationCap} hint="Págala"
+            paying={paying === pendingEnrollment.id} disabled={!!paying}
+            onPay={() => pay(pendingEnrollment.id, "/payments/me/enrollment-checkout/")}
+          />
         )}
+        {pendingCustom.map((charge) => (
+          <PendingChargeCard
+            key={charge.id} charge={charge} icon={CreditCard} hint="Puedes pagarlo"
+            paying={paying === charge.id} disabled={!!paying}
+            onPay={() => pay(charge.id, "/payments/me/custom-checkout/", { payment_id: charge.id })}
+          />
+        ))}
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {/* Main column */}
@@ -1017,7 +1057,7 @@ export default function Family() {
                         <p className="text-xs text-muted-foreground">
                           {paymentStatus.next_due
                             ? `Próximo pago: ${paymentDate(paymentStatus.next_due.due_date)} • ${moneyFromCents(paymentStatus.monthly_fee_in_cents)}`
-                            : pendingEnrollment ? "No tienes mensualidades pendientes." : "No tienes pagos pendientes."}
+                            : pendingEnrollment || pendingCustom.length ? "No tienes mensualidades pendientes." : "No tienes pagos pendientes."}
                         </p>
                       ) : (
                         <div className="space-y-0.5 text-xs text-muted-foreground">
@@ -1062,10 +1102,10 @@ export default function Family() {
                         className="w-full mt-3 gap-2"
                         size="sm"
                         variant={paymentStatus.state === "atrasado" ? "destructive" : "default"}
-                        onClick={() => payWithWompi("monthly")}
-                        disabled={!!payingWompi}
+                        onClick={() => pay("monthly", "/payments/me/checkout/")}
+                        disabled={!!paying}
                       >
-                        {payingWompi === "monthly" ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-4 h-4" />}
+                        {paying === "monthly" ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-4 h-4" />}
                         Pagar
                       </Button>
                     )}

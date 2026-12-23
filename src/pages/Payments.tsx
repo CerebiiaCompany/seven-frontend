@@ -13,7 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
-  AlertTriangle, CheckCircle2, CreditCard, DollarSign, ExternalLink,
+  AlertTriangle, CheckCircle2, CreditCard, DollarSign,
   Banknote, Ban, FileDown, GraduationCap, History, Loader2, Mail, MessageSquare, Plus,
   Search, Send, Wallet,
 } from "lucide-react";
@@ -102,16 +102,8 @@ interface ManualTarget {
   payment?: Payment;
 }
 
-interface CheckoutData {
-  payment_id: string;
-  reference: string;
-  amount_in_cents: number;
-  currency: string;
-  public_key: string;
-  signature: string;
-  redirect_url: string;
-  checkout_url: string;
-}
+/** Cobro enviado al deportista; `notified` es false si su cuenta está desactivada */
+type SentCharge = Payment & { notified: boolean };
 
 interface NotifyResult {
   total: number;
@@ -271,6 +263,7 @@ export default function Payments() {
     playerId: "", concept: "", amount: "", notes: "",
   });
   const [customLoading, setCustomLoading] = useState(false);
+  const [notifyingId, setNotifyingId] = useState<string | null>(null);
 
   const [notifyTarget, setNotifyTarget] = useState<{ ids: string[] } | null>(null);
   const [notifyMessage, setNotifyMessage] = useState("");
@@ -384,20 +377,24 @@ export default function Payments() {
   const overdueCount = players.filter((p) => summaryOf(p.id)?.state === "mora").length;
   const withoutEnrollment = players.filter((p) => !summaryOf(p.id)?.active).length;
 
+  const toastSentCharge = (charge: SentCharge, notNotifiedTitle: string) => {
+    const name = charge.player.full_name;
+    if (charge.notified) toast.success("Notificación enviada", { description: `${name} · ${charge.concept} · ${money(charge.amount)}` });
+    else toast.warning(notNotifiedTitle, {
+      description: `${name} no tiene una cuenta activa. Puedes registrar el pago en efectivo o transferencia.`,
+    });
+  };
+
   // ---- cobrar matrícula: crea (o reenvía) el cobro y avisa en la cuenta del deportista ----
   const sendEnrollmentCharge = async () => {
     if (!renewPlayer || !Number(renewAmount)) return;
     setRenewLoading(true);
     try {
-      const { data } = await api.post<Payment & { notified: boolean }>("/payments/enrollment/", {
+      const { data } = await api.post<SentCharge>("/payments/enrollment/", {
         player_id: renewPlayer.id,
         amount_in_cents: Number(renewAmount) * 100,
       });
-      const description = `${renewPlayer.full_name} · ${data.concept} · ${money(data.amount)}`;
-      if (data.notified) toast.success("Notificación enviada", { description });
-      else toast.warning("Cobro creado, pero no se pudo notificar", {
-        description: `${renewPlayer.full_name} no tiene una cuenta activa. Puedes registrar el pago en efectivo o transferencia.`,
-      });
+      toastSentCharge(data, "Cobro creado, pero no se pudo notificar");
       setRenewPlayer(null);
       await loadPayments();
     } catch (error) {
@@ -415,28 +412,35 @@ export default function Payments() {
     }
     setCustomLoading(true);
     try {
-      const { data: payment } = await api.post<Payment>("/payments/", {
+      const { data } = await api.post<SentCharge>("/payments/custom/", {
         player_id: customForm.playerId,
-        type: "custom",
         concept: customForm.concept.trim(),
         amount_in_cents: Number(customForm.amount) * 100,
         notes: customForm.notes.trim(),
       });
-      setPayments((prev) => [payment, ...prev]);
-      toast.success("Cobro personalizado creado");
+      setPayments((prev) => [data, ...prev]);
+      toastSentCharge(data, "Cobro creado, pero no se pudo notificar");
       setCustomOpen(false);
       setCustomForm({ playerId: "", concept: "", amount: "", notes: "" });
-    } catch {
-      toast.error("No se pudo crear el cobro");
+    } catch (error) {
+      toast.error("No se pudo crear el cobro", { description: apiErrorMessage(error) || undefined });
     } finally {
       setCustomLoading(false);
     }
   };
 
-  // ---- abrir Wompi checkout ----
-  const openWompiCheckout = (url: string) => {
-    window.open(url, "_blank");
-    toast.info("Se abrió Wompi en una nueva pestaña. Los pagos se confirman automáticamente.");
+  /** Avisa (o vuelve a avisar) al deportista de un cobro personalizado ya creado */
+  const notifyCustomCharge = async (payment: Payment) => {
+    setNotifyingId(payment.id);
+    try {
+      const { data } = await api.post<SentCharge>(`/payments/${payment.id}/notify/`);
+      toastSentCharge(data, "No se pudo notificar");
+    } catch (error) {
+      toast.error("No se pudo enviar la notificación", { description: apiErrorMessage(error) || undefined });
+      loadPayments();
+    } finally {
+      setNotifyingId(null);
+    }
   };
 
   // ---- pago en efectivo / transferencia ----
@@ -913,6 +917,11 @@ export default function Payments() {
                       <TableBody>
                         {payments
                           .filter((p) => p.type === "custom")
+                          .map((p) => ({
+                            ...p,
+                            // Por pagar: pendiente sin pago en línea en curso, o rechazado
+                            payable: (p.status === "pending" && !p.wompi_id) || p.status === "declined" || p.status === "error",
+                          }))
                           .map((p) => (
                             <TableRow key={p.id}>
                               <TableCell className="font-medium">{p.concept}</TableCell>
@@ -922,8 +931,8 @@ export default function Payments() {
                                 <Badge className={statusColors[p.status]}>{p.status_display}</Badge>
                               </TableCell>
                               <TableCell className="font-mono text-xs text-muted-foreground">{p.reference}</TableCell>
-                              <TableCell className="text-right">
-                                {p.status === "pending" && !p.wompi_id && players.some((pl) => pl.id === p.player.id) && (
+                              <TableCell className="text-right whitespace-nowrap">
+                                {p.payable && players.some((pl) => pl.id === p.player.id) && (
                                   <Button
                                     size="sm" variant="outline" className="gap-1 mr-1"
                                     onClick={() => openManual(players.find((pl) => pl.id === p.player.id)!, p)}
@@ -931,15 +940,16 @@ export default function Payments() {
                                     <Banknote className="w-3.5 h-3.5" />Registrar pago
                                   </Button>
                                 )}
-                                {p.status === "pending" && (
+                                {p.payable && (
                                   <Button
-                                    size="sm" variant="outline" className="gap-1"
-                                    onClick={async () => {
-                                      const { data } = await api.get<CheckoutData>(`/payments/${p.id}/checkout/`);
-                                      openWompiCheckout(data.checkout_url);
-                                    }}
+                                    size="sm" variant="ghost" className="gap-1"
+                                    disabled={notifyingId === p.id}
+                                    onClick={() => notifyCustomCharge(p)}
                                   >
-                                    <ExternalLink className="w-3.5 h-3.5" />Pagar
+                                    {notifyingId === p.id
+                                      ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      : <Send className="w-3.5 h-3.5" />}
+                                    Notificar
                                   </Button>
                                 )}
                               </TableCell>
@@ -1147,8 +1157,8 @@ export default function Payments() {
             <Button className="w-full gap-2" onClick={saveCustomPayment} disabled={customLoading}>
               {customLoading
                 ? <Loader2 className="w-4 h-4 animate-spin" />
-                : <CreditCard className="w-4 h-4" />}
-              Crear cobro
+                : <Send className="w-4 h-4" />}
+              Enviar notificación
             </Button>
           </div>
         </DialogContent>
