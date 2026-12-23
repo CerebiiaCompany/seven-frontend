@@ -25,7 +25,8 @@ import type { AuthUser } from "@/contexts/AuthContext";
  *                `allowedMethodologiesFor` en `lib/exercises.ts`) y
  *                Deportistas (solo lectura, para elegir a quién evaluar).
  * - aux_admin  → únicamente Pagos, Finanzas, Formularios y Contenido.
- * - player     → únicamente Portal Futbolista (también representa a los padres).
+ * - player     → Portal Futbolista y Contenido, este último solo para
+ *                consultar (también representa a los padres).
  *
  * Configuración queda siempre disponible para cualquier rol autenticado; lo
  * que cambia por rol es qué ve dentro de esa pantalla (ver `Settings.tsx`).
@@ -42,7 +43,7 @@ const PSYCHOLOGIST_PATHS = new Set(["/coaches", "/players"]);
 
 const AUX_ADMIN_PATHS = new Set(["/payments", "/finance", "/forms", "/content"]);
 
-const PLAYER_PATHS = new Set([FAMILY_PATH]);
+const PLAYER_PATHS = new Set([FAMILY_PATH, "/content"]);
 
 /** Ruta a la que se redirige a un usuario cuando aterriza en una página que no puede ver. */
 export function homePathFor(user: AuthUser | null): string {

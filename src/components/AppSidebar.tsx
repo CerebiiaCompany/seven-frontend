@@ -35,8 +35,8 @@ export const navSections = [
       { icon: CreditCard, label: "Pagos", path: "/payments" },
       { icon: Landmark, label: "Finanzas", path: "/finance" },
       { icon: FileText, label: "Formularios", path: "/forms" },
-      { icon: Video, label: "Contenido", path: "/content" },
       { icon: GraduationCap, label: "Portal Futbolista", path: "/family" },
+      { icon: Video, label: "Contenido", path: "/content" },
     ],
   },
 ];

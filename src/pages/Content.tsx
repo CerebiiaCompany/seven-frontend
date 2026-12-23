@@ -1,13 +1,18 @@
-import { useEffect, useState } from "react";
-import { isAxiosError } from "axios";
+import { useEffect, useRef, useState } from "react";
+import type { AxiosProgressEvent } from "axios";
 import api from "@/lib/api";
+import { useAuth } from "@/contexts/AuthContext";
+import { apiErrorMessage } from "@/lib/apiError";
 import { DashboardLayout } from "@/components/DashboardLayout";
-import { Card, CardContent } from "@/components/ui/card";
+import { UploadProgress } from "@/components/UploadProgress";
+import { VideoThumbnail } from "@/components/VideoThumbnail";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -20,11 +25,18 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import {
-  Video, Play, Lock, Search, Upload, Eye, Trash2,
-  FileVideo, Check, Zap, Shield, Loader2,
-} from "lucide-react";
-import { motion } from "framer-motion";
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Video, Play, Lock, Search, Upload, Trash2, Check, Zap, Shield, Loader2 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
+import { cn } from "@/lib/utils";
 
 // ---------------------------------------------------------------------------
 // Tipos + fetchers de "Contenido" (biblioteca de videos, backend en S3)
@@ -37,6 +49,7 @@ interface MediaAsset {
   title: string;
   description: string;
   category: MediaCategory;
+  /** `null` si no hay archivo o si es premium y quien consulta es un jugador. */
   video: string | null;
   premium: boolean;
   views: number;
@@ -56,20 +69,24 @@ const CATEGORY_LABEL: Record<MediaCategory, string> = Object.fromEntries(
   CATEGORY_OPTIONS.map((c) => [c.value, c.label]),
 ) as Record<MediaCategory, string>;
 
-const categoryPills = ["Todos", ...CATEGORY_OPTIONS.map((c) => c.label)];
+const ALL_CATEGORIES = "Todas";
+const categoryPills = [ALL_CATEGORIES, ...CATEGORY_OPTIONS.map((c) => c.label)];
 
 const listMediaAssets = async () => {
   const { data } = await api.get<MediaAsset[]>("/content/videos/");
   return data;
 };
 
-const createMediaAsset = async (payload: {
-  title: string;
-  description: string;
-  category: MediaCategory;
-  premium: boolean;
-  video: File;
-}) => {
+const createMediaAsset = async (
+  payload: {
+    title: string;
+    description: string;
+    category: MediaCategory;
+    premium: boolean;
+    video: File;
+  },
+  options: { signal: AbortSignal; onUploadProgress: (event: AxiosProgressEvent) => void },
+) => {
   const formData = new FormData();
   formData.append("title", payload.title);
   formData.append("description", payload.description);
@@ -81,6 +98,7 @@ const createMediaAsset = async (payload: {
   const { data } = await api.post<MediaAsset>("/content/videos/", formData, {
     headers: { "Content-Type": undefined },
     timeout: 0,
+    ...options,
   });
   return data;
 };
@@ -89,29 +107,152 @@ const deleteMediaAsset = async (id: string) => {
   await api.delete(`/content/videos/${id}/`);
 };
 
-function errorMessage(error: unknown, fallback: string): string {
-  if (isAxiosError(error)) {
-    const data = error.response?.data as Record<string, unknown> | undefined;
-    const firstField = data && Object.values(data).find((v) => Array.isArray(v) || typeof v === "string");
-    if (Array.isArray(firstField)) return String(firstField[0]);
-    if (typeof firstField === "string") return firstField;
-  }
-  return fallback;
+const PLANS = [
+  { name: "Mensual", price: "$29.900", period: "/mes", popular: false },
+  { name: "Semestral", price: "$24.900", period: "/mes", popular: true, save: "Ahorra 17%" },
+  { name: "Anual", price: "$19.900", period: "/mes", popular: false, save: "Ahorra 33%" },
+];
+
+const PREMIUM_FEATURES = [
+  "Acceso a todos los videos premium",
+  "Análisis tácticos exclusivos",
+  "Rutinas de entrenamiento avanzadas",
+  "Soporte prioritario",
+];
+
+const GRID_CLASS = "grid grid-cols-1 gap-x-5 gap-y-8 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4";
+
+// min-w-0 en los hijos: sin él, un título largo sin cortes ensancha la
+// cuadrícula del diálogo y el contenido se sale por la derecha.
+const DIALOG_CLASS =
+  "max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] overflow-y-auto rounded-lg outline-none [&>*]:min-w-0";
+
+const formatDate = (iso: string) =>
+  new Date(iso).toLocaleDateString("es-CO", { day: "numeric", month: "short", year: "numeric" });
+
+const formatViews = (views: number) =>
+  `${views.toLocaleString("es-CO")} ${views === 1 ? "vista" : "vistas"}`;
+
+function PremiumBadge({ className }: { className?: string }) {
+  return (
+    <Badge variant="outline" className={cn("shrink-0 gap-1 border-transparent bg-black/75 text-white", className)}>
+      <Lock className="h-3 w-3 text-primary" />
+      Premium
+    </Badge>
+  );
+}
+
+interface VideoCardProps {
+  item: MediaAsset;
+  onOpen: () => void;
+  /** Solo para quien gestiona el contenido; sin él la tarjeta es de consulta. */
+  onDelete?: () => void;
+}
+
+function VideoCard({ item, onOpen, onDelete }: VideoCardProps) {
+  return (
+    <li className="group relative min-w-0">
+      <div className="relative aspect-video overflow-hidden rounded-lg border border-border transition-colors group-hover:border-primary/60">
+        <VideoThumbnail src={item.video} />
+        <div className="absolute inset-0 flex items-center justify-center">
+          <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/65 text-white transition-colors group-hover:bg-primary group-hover:text-primary-foreground">
+            {item.premium ? <Lock className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current" />}
+          </span>
+        </div>
+        {item.premium && <PremiumBadge className="absolute left-2 top-2" />}
+      </div>
+
+      <div className="mt-3 space-y-1.5">
+        <h2 className="font-body text-base font-semibold leading-snug text-foreground [overflow-wrap:anywhere]">
+          {/* El ::after estira el botón a toda la tarjeta. */}
+          <button
+            type="button"
+            onClick={onOpen}
+            className="text-left after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-offset-4 focus-visible:after:ring-offset-background"
+          >
+            <span className="line-clamp-2">{item.title}</span>
+          </button>
+        </h2>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <span className="font-medium text-foreground">{CATEGORY_LABEL[item.category]}</span>
+          <span>{formatDate(item.created_at)}</span>
+          {onDelete && <span>{formatViews(item.views)}</span>}
+        </div>
+        {item.description && (
+          <p className="line-clamp-2 text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+            {item.description}
+          </p>
+        )}
+      </div>
+
+      {/* Después del título en el DOM: primero se abre, luego se elimina. */}
+      {onDelete && (
+        <button
+          type="button"
+          onClick={onDelete}
+          className="absolute right-2 top-2 z-10 flex h-10 w-10 items-center justify-center rounded-full bg-black/65 text-white transition-colors hover:bg-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-9 sm:w-9"
+          aria-label={`Eliminar ${item.title}`}
+        >
+          <Trash2 className="h-4 w-4" />
+        </button>
+      )}
+    </li>
+  );
+}
+
+/** Al montarse con cada apertura del diálogo, siempre arranca en Semestral. */
+function PremiumPlans() {
+  const [selected, setSelected] = useState("Semestral");
+  return (
+    <RadioGroup value={selected} onValueChange={setSelected} aria-label="Plan" className="gap-2">
+      {PLANS.map((plan) => (
+        <Label
+          key={plan.name}
+          className={cn(
+            "flex min-h-16 cursor-pointer items-center gap-3 rounded-lg border p-3 transition-colors",
+            selected === plan.name ? "border-primary bg-primary/5" : "border-border hover:border-primary/40",
+          )}
+        >
+          <RadioGroupItem value={plan.name} className="shrink-0" />
+          <span className="min-w-0 flex-1 space-y-1">
+            <span className="flex flex-wrap items-center gap-2 text-sm font-semibold text-foreground">
+              {plan.name}
+              {plan.popular && <Badge className="py-0 text-[11px]">Popular</Badge>}
+            </span>
+            {plan.save && <span className="block text-xs text-primary">{plan.save}</span>}
+          </span>
+          <span className="shrink-0 text-right">
+            <span className="text-lg font-bold text-foreground">{plan.price}</span>
+            <span className="text-xs font-normal text-muted-foreground">{plan.period}</span>
+          </span>
+        </Label>
+      ))}
+    </RadioGroup>
+  );
 }
 
 export default function Content() {
+  const { user } = useAuth();
+  // El jugador solo consulta (el backend aplica la misma regla).
+  const canManage = user?.role === "admin" || user?.role === "aux_admin";
+
   const [assets, setAssets] = useState<MediaAsset[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const [search, setSearch] = useState("");
-  const [activeCategory, setActiveCategory] = useState("Todos");
+  const [activeCategory, setActiveCategory] = useState(ALL_CATEGORIES);
   const [activeTab, setActiveTab] = useState("all");
 
   const [selectedItem, setSelectedItem] = useState<MediaAsset | null>(null);
   const [playingItem, setPlayingItem] = useState<MediaAsset | null>(null);
+  const [deletingItem, setDeletingItem] = useState<MediaAsset | null>(null);
 
   const [uploadOpen, setUploadOpen] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  // null = no hay subida en curso
+  const [upload, setUpload] = useState<{ loaded: number; total: number; processing: boolean } | null>(null);
+  const uploading = upload !== null;
+  const uploadController = useRef<AbortController | null>(null);
   const [form, setForm] = useState({
     title: "",
     description: "",
@@ -124,7 +265,9 @@ export default function Content() {
     try {
       const data = await listMediaAssets();
       setAssets(data);
+      setLoadFailed(false);
     } catch {
+      setLoadFailed(true);
       toast({ title: "No se pudo cargar el contenido", variant: "destructive" });
     } finally {
       setLoading(false);
@@ -139,7 +282,7 @@ export default function Content() {
     const matchesSearch =
       item.title.toLowerCase().includes(search.toLowerCase()) ||
       item.description.toLowerCase().includes(search.toLowerCase());
-    const matchesCategory = activeCategory === "Todos" || CATEGORY_LABEL[item.category] === activeCategory;
+    const matchesCategory = activeCategory === ALL_CATEGORIES || CATEGORY_LABEL[item.category] === activeCategory;
     const matchesTab =
       activeTab === "all" ||
       (activeTab === "premium" && item.premium) ||
@@ -150,11 +293,18 @@ export default function Content() {
   const totalViews = assets.reduce((sum, a) => sum + a.views, 0);
   const premiumCount = assets.filter((a) => a.premium).length;
 
+  const clearFilters = () => {
+    setSearch("");
+    setActiveCategory(ALL_CATEGORIES);
+    setActiveTab("all");
+  };
+
   const resetForm = () => {
     setForm({ title: "", description: "", category: "tecnica", premium: false, video: null });
   };
 
   const handleUpload = async () => {
+    if (uploadController.current) return;
     if (!form.title.trim()) {
       toast({ title: "El título es obligatorio", variant: "destructive" });
       return;
@@ -163,17 +313,34 @@ export default function Content() {
       toast({ title: "Selecciona un archivo de video", variant: "destructive" });
       return;
     }
-    setUploading(true);
+    const { video } = form;
+    const controller = new AbortController();
+    uploadController.current = controller;
+    setUpload({ loaded: 0, total: video.size, processing: false });
     try {
-      await createMediaAsset({ ...form, video: form.video });
+      await createMediaAsset(
+        { ...form, video },
+        {
+          signal: controller.signal,
+          // Si api.ts reintenta tras un 401, el progreso vuelve a empezar y la
+          // fase regresa sola a "subiendo".
+          onUploadProgress: ({ loaded, total = video.size }) =>
+            setUpload({ loaded, total, processing: loaded >= total }),
+        },
+      );
       toast({ title: "Video subido correctamente" });
       setUploadOpen(false);
       resetForm();
       loadAssets();
     } catch (error) {
-      toast({ title: errorMessage(error, "No se pudo subir el video"), variant: "destructive" });
+      if (controller.signal.aborted) {
+        toast({ title: "Subida cancelada" });
+      } else {
+        toast({ title: apiErrorMessage(error, "No se pudo subir el video"), variant: "destructive" });
+      }
     } finally {
-      setUploading(false);
+      uploadController.current = null;
+      setUpload(null);
     }
   };
 
@@ -191,142 +358,135 @@ export default function Content() {
     <DashboardLayout>
       <div className="mx-auto w-full max-w-[1500px] space-y-6 p-4 sm:p-6 lg:p-8">
         {/* Header */}
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h1 className="text-2xl font-display font-bold text-foreground sm:text-3xl">Contenido</h1>
-            <p className="mt-1 text-sm text-muted-foreground sm:text-base">Biblioteca de videos y material deportivo</p>
+            <h1 className="font-display text-2xl font-bold text-foreground">Contenido</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {canManage ? "Biblioteca de videos y material deportivo" : "Videos del club para que entrenes y mejores tu juego"}
+            </p>
           </div>
-          <Button className="min-h-11 w-full gap-2 font-semibold sm:w-auto" onClick={() => setUploadOpen(true)}>
-            <Upload className="h-4 w-4" />
-            Subir Contenido
-          </Button>
+          {canManage && (
+            <Button className="min-h-11 w-full gap-2 font-semibold sm:w-auto" onClick={() => setUploadOpen(true)}>
+              <Upload className="h-4 w-4" />
+              Subir Contenido
+            </Button>
+          )}
         </div>
 
         {/* Stats */}
-        <div className="grid grid-cols-1 gap-3 min-[430px]:grid-cols-2 xl:grid-cols-4 xl:gap-4">
-          {[
-            { label: "Total Contenido", value: String(assets.length), icon: Video },
-            { label: "Videos Premium", value: String(premiumCount), icon: Lock },
-            { label: "Videos Gratis", value: String(assets.length - premiumCount), icon: FileVideo },
-            { label: "Vistas Totales", value: totalViews.toLocaleString("es-CO"), icon: Eye },
-          ].map((stat) => (
-            <Card key={stat.label} className="min-w-0 border-border/90 bg-card/80">
-              <CardContent className="flex items-center gap-3 p-4 sm:gap-4 sm:p-5">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-primary shadow-[0_0_18px_hsl(var(--primary)/0.18)] sm:h-12 sm:w-12">
-                  <stat.icon className="h-5 w-5 text-primary-foreground sm:h-6 sm:w-6" strokeWidth={2.25} />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-xl font-bold text-foreground sm:text-2xl">{stat.value}</p>
-                  <p className="text-xs font-medium leading-4 text-muted-foreground sm:text-sm">{stat.label}</p>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
+        {canManage && (
+          <dl className="glass-card grid grid-cols-4 divide-x divide-border py-3">
+            {[
+              { label: "Videos", value: assets.length },
+              { label: "Premium", value: premiumCount },
+              { label: "Gratis", value: assets.length - premiumCount },
+              { label: "Vistas", value: totalViews },
+            ].map((stat) => (
+              <div
+                key={stat.label}
+                className="flex min-w-0 flex-col-reverse items-center px-2 sm:flex-row-reverse sm:items-baseline sm:justify-center sm:gap-2"
+              >
+                <dt className="text-xs text-muted-foreground sm:text-sm">{stat.label}</dt>
+                <dd className="text-lg font-bold tabular-nums text-foreground">
+                  {loading ? "–" : stat.value.toLocaleString("es-CO")}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        )}
 
         {/* Filters */}
-        <div className="flex flex-col gap-3 md:flex-row">
-          <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground" />
+        <div className="flex flex-col gap-3 md:flex-row md:flex-wrap md:items-center">
+          <div className="relative md:w-64">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               placeholder="Buscar contenido..."
+              aria-label="Buscar contenido"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="min-h-11 pl-10 placeholder:text-muted-foreground"
+              className="h-11 bg-card pl-10 placeholder:text-muted-foreground md:h-10"
             />
           </div>
-          <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full md:w-auto">
-            <TabsList className="grid min-h-11 w-full grid-cols-3 md:flex md:w-auto">
-              <TabsTrigger className="min-h-9" value="all">Todos</TabsTrigger>
-              <TabsTrigger className="min-h-9" value="free">Gratis</TabsTrigger>
-              <TabsTrigger className="min-h-9" value="premium">Premium</TabsTrigger>
+          <Tabs value={activeTab} onValueChange={setActiveTab} className="md:order-last md:ml-auto">
+            <TabsList className="grid h-11 w-full grid-cols-3 md:h-10 md:w-auto">
+              <TabsTrigger className="h-full" value="all">Todos</TabsTrigger>
+              <TabsTrigger className="h-full" value="free">Gratis</TabsTrigger>
+              <TabsTrigger className="h-full" value="premium">Premium</TabsTrigger>
             </TabsList>
           </Tabs>
-        </div>
-
-        {/* Category pills */}
-        <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:px-0">
-          {categoryPills.map((cat) => (
-            <Button
-              key={cat}
-              onClick={() => setActiveCategory(cat)}
-              variant={activeCategory === cat ? "default" : "secondary"}
-              size="sm"
-              className="min-h-10 shrink-0 rounded-full px-5 font-semibold"
-            >
-              {cat}
-            </Button>
-          ))}
+          <div
+            role="group"
+            aria-label="Filtrar por categoría"
+            className="-mx-4 flex gap-1.5 overflow-x-auto px-4 py-0.5 sm:mx-0 sm:flex-wrap sm:px-0"
+          >
+            {categoryPills.map((cat) => (
+              <Button
+                key={cat}
+                onClick={() => setActiveCategory(cat)}
+                variant="outline"
+                size="sm"
+                aria-pressed={activeCategory === cat}
+                className={cn(
+                  "h-10 shrink-0 rounded-full px-4 md:h-9 md:px-3.5",
+                  activeCategory === cat
+                    ? "border-primary/60 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary"
+                    : "bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground",
+                )}
+              >
+                {cat}
+              </Button>
+            ))}
+          </div>
         </div>
 
         {/* Content Grid */}
         {loading ? (
-          <div className="flex items-center justify-center py-16 text-muted-foreground">
-            <Loader2 className="h-6 w-6 animate-spin" />
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-            {filtered.map((item, i) => (
-              <motion.div
-                key={item.id}
-                initial={{ opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: i * 0.04 }}
-              >
-                <Card
-                  className="group h-full cursor-pointer overflow-hidden border-border/90 bg-card/80 transition-all hover:border-primary/40 hover:shadow-[var(--shadow-elevated)]"
-                  onClick={() => (item.premium ? setSelectedItem(item) : setPlayingItem(item))}
-                >
-                  {/* Thumbnail area */}
-                  <div className="relative flex aspect-video items-center justify-center overflow-hidden bg-primary/95">
-                    <FileVideo className="h-10 w-10 text-primary-foreground/70" strokeWidth={1.5} />
-                    {item.premium && (
-                      <div className="absolute top-2 right-2">
-                        <Badge className="gap-1 border border-primary/30 bg-background text-foreground shadow-md">
-                          <Lock className="w-3 h-3" />
-                          Premium
-                        </Badge>
-                      </div>
-                    )}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleDelete(item.id);
-                      }}
-                      className="absolute top-2 left-2 flex h-8 w-8 items-center justify-center rounded-full bg-background/90 text-destructive opacity-0 shadow-md transition-opacity group-hover:opacity-100"
-                      aria-label="Eliminar video"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                    <div className="absolute inset-0 flex items-center justify-center bg-background/0 transition-colors group-hover:bg-background/15">
-                      <div className="flex h-11 w-11 items-center justify-center rounded-full bg-background text-foreground opacity-0 shadow-lg transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                        {item.premium ? <Lock className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                      </div>
-                    </div>
-                  </div>
-                  <CardContent className="space-y-2 p-4 sm:p-5">
-                    <p className="line-clamp-2 text-base font-semibold leading-snug text-foreground">{item.title}</p>
-                    <p className="line-clamp-2 text-sm leading-relaxed text-muted-foreground">{item.description}</p>
-                    <div className="flex items-center justify-between pt-1">
-                      <Badge variant="outline" className="text-xs text-foreground">{CATEGORY_LABEL[item.category]}</Badge>
-                      <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                        <Eye className="w-3 h-3" />
-                        {item.views}
-                      </span>
-                    </div>
-                  </CardContent>
-                </Card>
-              </motion.div>
+          <div className={GRID_CLASS} role="status" aria-label="Cargando contenido">
+            {Array.from({ length: 6 }, (_, i) => (
+              <div key={i} className="space-y-3">
+                <Skeleton className="aspect-video w-full rounded-lg" />
+                <Skeleton className="h-4 w-3/4" />
+                <Skeleton className="h-3 w-1/2" />
+              </div>
             ))}
           </div>
-        )}
-
-        {!loading && filtered.length === 0 && (
-          <div className="text-center py-16 text-muted-foreground">
-            <Video className="w-12 h-12 mx-auto mb-3 opacity-40" />
-            <p className="font-medium">No se encontró contenido</p>
-            <p className="text-sm">Intenta con otros filtros o sube el primer video</p>
+        ) : filtered.length > 0 ? (
+          <ul className={GRID_CLASS}>
+            {filtered.map((item) => (
+              <VideoCard
+                key={item.id}
+                item={item}
+                onOpen={() => (item.premium ? setSelectedItem(item) : setPlayingItem(item))}
+                onDelete={canManage ? () => setDeletingItem(item) : undefined}
+              />
+            ))}
+          </ul>
+        ) : (
+          <div className="flex flex-col items-center gap-4 rounded-lg border border-dashed border-border px-4 py-14 text-center">
+            <Video className="h-9 w-9 text-muted-foreground" strokeWidth={1.5} />
+            {loadFailed ? (
+              <>
+                <p className="font-medium text-foreground">No se pudo cargar el contenido</p>
+                <Button variant="outline" onClick={loadAssets}>Reintentar</Button>
+              </>
+            ) : assets.length === 0 ? (
+              <>
+                <div className="space-y-1">
+                  <p className="font-medium text-foreground">Aún no hay videos</p>
+                  <p className="text-sm text-muted-foreground">
+                    {canManage ? "Los videos que subas aparecerán aquí." : "Cuando el club publique videos, los verás aquí."}
+                  </p>
+                </div>
+                {canManage && (
+                  <Button variant="outline" onClick={() => setUploadOpen(true)}>Subir el primer video</Button>
+                )}
+              </>
+            ) : (
+              <>
+                <p className="font-medium text-foreground">Ningún video coincide con los filtros</p>
+                <Button variant="outline" onClick={clearFilters}>Limpiar filtros</Button>
+              </>
+            )}
           </div>
         )}
 
@@ -334,23 +494,28 @@ export default function Content() {
         <Dialog
           open={uploadOpen}
           onOpenChange={(open) => {
+            // Esc, clic fuera y X no cierran mientras hay una subida en curso.
+            if (uploading) return;
             setUploadOpen(open);
             if (!open) resetForm();
           }}
         >
-          <DialogContent className="sm:max-w-md">
-            <DialogHeader>
+          <DialogContent
+            className={cn(DIALOG_CLASS, "sm:max-w-md", uploading && "[&>button]:hidden")}
+          >
+            <DialogHeader className="pr-6 text-left">
               <DialogTitle className="flex items-center gap-2 text-foreground">
                 <Upload className="w-5 h-5 text-primary" />
                 Subir Contenido
               </DialogTitle>
-              <DialogDescription>El video se sube directo a S3, en una carpeta por categoría</DialogDescription>
+              <DialogDescription>Elige el video y completa sus datos para agregarlo a la biblioteca.</DialogDescription>
             </DialogHeader>
 
-            <div className="space-y-4">
+            <fieldset disabled={uploading} className="min-w-0 space-y-4">
               <div className="space-y-1.5">
-                <Label>Título</Label>
+                <Label htmlFor="content-title">Título</Label>
                 <Input
+                  id="content-title"
                   value={form.title}
                   onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
                   placeholder="Ej. Técnica de pase largo"
@@ -358,8 +523,9 @@ export default function Content() {
               </div>
 
               <div className="space-y-1.5">
-                <Label>Descripción</Label>
+                <Label htmlFor="content-description">Descripción</Label>
                 <Textarea
+                  id="content-description"
                   value={form.description}
                   onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
                   placeholder="Opcional"
@@ -368,12 +534,12 @@ export default function Content() {
               </div>
 
               <div className="space-y-1.5">
-                <Label>Categoría</Label>
+                <Label htmlFor="content-category">Categoría</Label>
                 <Select
                   value={form.category}
                   onValueChange={(v) => setForm((f) => ({ ...f, category: v as MediaCategory }))}
                 >
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger id="content-category"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {CATEGORY_OPTIONS.map((c) => (
                       <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
@@ -383,9 +549,11 @@ export default function Content() {
               </div>
 
               <div className="space-y-1.5">
-                <Label>Archivo de video</Label>
+                <Label htmlFor="content-video">Archivo de video</Label>
                 <Input
+                  id="content-video"
                   type="file"
+                  className="h-11 cursor-pointer p-1.5 text-muted-foreground file:mr-3 file:h-full file:cursor-pointer file:rounded-md file:bg-secondary file:px-3 file:text-foreground"
                   accept="video/mp4,video/quicktime,video/webm,video/x-matroska"
                   onChange={(e) => setForm((f) => ({ ...f, video: e.target.files?.[0] ?? null }))}
                 />
@@ -394,20 +562,33 @@ export default function Content() {
 
               <div className="flex items-center justify-between rounded-lg border border-border p-3">
                 <div>
-                  <p className="text-sm font-medium text-foreground">Contenido premium</p>
+                  <Label htmlFor="content-premium">Contenido premium</Label>
                   <p className="text-xs text-muted-foreground">Solo visible para suscriptores</p>
                 </div>
                 <Switch
+                  id="content-premium"
                   checked={form.premium}
                   onCheckedChange={(v) => setForm((f) => ({ ...f, premium: v }))}
                 />
               </div>
-            </div>
+            </fieldset>
+
+            {upload && form.video && (
+              <UploadProgress
+                fileName={form.video.name}
+                loaded={upload.loaded}
+                total={upload.total}
+                processing={upload.processing}
+                processingLabel="Procesando video…"
+                // Ya enviado, el servidor podría guardarlo aunque se cancele.
+                onCancel={upload.processing ? undefined : () => uploadController.current?.abort()}
+              />
+            )}
 
             <DialogFooter>
               <Button onClick={handleUpload} disabled={uploading} className="w-full gap-2">
                 {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                {uploading ? "Subiendo..." : "Subir"}
+                {upload?.processing ? "Procesando..." : uploading ? "Subiendo..." : "Subir"}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -415,24 +596,39 @@ export default function Content() {
 
         {/* Dialog: reproducir video (contenido no premium) */}
         <Dialog open={!!playingItem} onOpenChange={(open) => !open && setPlayingItem(null)}>
-          <DialogContent className="sm:max-w-2xl">
-            <DialogHeader>
-              <DialogTitle className="text-foreground">{playingItem?.title}</DialogTitle>
-              <DialogDescription>{playingItem?.description}</DialogDescription>
+          <DialogContent className={cn(DIALOG_CLASS, "sm:max-w-3xl")}>
+            <DialogHeader className="pr-6 text-left">
+              <DialogTitle className="leading-snug text-foreground [overflow-wrap:anywhere]">
+                {playingItem?.title}
+              </DialogTitle>
+              <DialogDescription className="[overflow-wrap:anywhere]">
+                {playingItem && (playingItem.description || CATEGORY_LABEL[playingItem.category])}
+              </DialogDescription>
             </DialogHeader>
+            {playingItem && !playingItem.video && (
+              <p className="text-sm text-muted-foreground">Este video no está disponible.</p>
+            )}
             {playingItem?.video && (
-              // eslint-disable-next-line jsx-a11y/media-has-caption
-              <video src={playingItem.video} controls autoPlay className="w-full rounded-lg bg-black" />
+              <video
+                src={playingItem.video}
+                controls
+                // Sin "Descargar" en los controles ni "Guardar video como…" en el clic derecho.
+                controlsList="nodownload"
+                onContextMenu={(e) => e.preventDefault()}
+                autoPlay
+                playsInline
+                className="max-h-[65dvh] w-full rounded-lg bg-black"
+              />
             )}
           </DialogContent>
         </Dialog>
 
         {/* Premium Unlock Dialog */}
         <Dialog open={!!selectedItem} onOpenChange={(open) => !open && setSelectedItem(null)}>
-          <DialogContent className="sm:max-w-md">
-            <DialogHeader>
+          <DialogContent className={cn(DIALOG_CLASS, "sm:max-w-md")}>
+            <DialogHeader className="pr-6 text-left">
               <DialogTitle className="flex items-center gap-2 text-foreground">
-                <Lock className="w-5 h-5 text-primary" />
+                <Lock className="h-5 w-5 text-primary" />
                 Contenido Premium
               </DialogTitle>
               <DialogDescription>
@@ -443,80 +639,68 @@ export default function Content() {
             {selectedItem && (
               <div className="space-y-4">
                 {/* Selected content preview */}
-                <div className="flex items-center gap-3 p-3 rounded-lg bg-accent">
-                  <FileVideo className="h-6 w-6 text-foreground" />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-semibold text-foreground truncate">{selectedItem.title}</p>
-                    <p className="text-xs text-muted-foreground">{CATEGORY_LABEL[selectedItem.category]}</p>
+                <div className="flex items-center gap-3 rounded-lg border border-border bg-card p-2.5">
+                  <div className="relative aspect-video w-24 shrink-0 overflow-hidden rounded-md">
+                    <VideoThumbnail src={selectedItem.video} />
                   </div>
-                  <Badge className="bg-accent-foreground text-primary-foreground border-0 text-[10px]">
-                    <Lock className="w-3 h-3 mr-1" />
-                    Premium
-                  </Badge>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <p className="line-clamp-2 text-sm font-semibold leading-snug text-foreground [overflow-wrap:anywhere]">
+                      {selectedItem.title}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs text-muted-foreground">{CATEGORY_LABEL[selectedItem.category]}</span>
+                      <PremiumBadge />
+                    </div>
+                  </div>
                 </div>
 
-                {/* Plans */}
-                <div className="space-y-3">
-                  {[
-                    { name: "Mensual", price: "$29.900", period: "/mes", popular: false },
-                    { name: "Semestral", price: "$24.900", period: "/mes", popular: true, save: "Ahorra 17%" },
-                    { name: "Anual", price: "$19.900", period: "/mes", popular: false, save: "Ahorra 33%" },
-                  ].map((plan) => (
-                    <button
-                      key={plan.name}
-                      className={`w-full flex items-center justify-between p-3 rounded-lg border transition-colors text-left ${
-                        plan.popular
-                          ? "border-primary bg-primary/5 ring-1 ring-primary"
-                          : "border-border hover:border-primary/40"
-                      }`}
-                    >
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <p className="text-sm font-semibold text-foreground">{plan.name}</p>
-                          {plan.popular && (
-                            <Badge className="text-[10px] py-0">Popular</Badge>
-                          )}
-                        </div>
-                        {plan.save && (
-                          <p className="text-[10px] text-primary font-medium">{plan.save}</p>
-                        )}
-                      </div>
-                      <div className="text-right">
-                        <span className="text-lg font-bold text-foreground">{plan.price}</span>
-                        <span className="text-xs text-muted-foreground">{plan.period}</span>
-                      </div>
-                    </button>
-                  ))}
-                </div>
+                <PremiumPlans />
 
                 {/* Features */}
-                <div className="space-y-2 py-2">
-                  {[
-                    "Acceso a todos los videos premium",
-                    "Análisis tácticos exclusivos",
-                    "Rutinas de entrenamiento avanzadas",
-                    "Soporte prioritario",
-                  ].map((feature) => (
-                    <div key={feature} className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <Check className="w-3.5 h-3.5 text-primary flex-shrink-0" />
+                <ul className="space-y-2 py-1">
+                  {PREMIUM_FEATURES.map((feature) => (
+                    <li key={feature} className="flex items-center gap-2 text-sm text-muted-foreground">
+                      <Check className="h-4 w-4 shrink-0 text-primary" />
                       {feature}
-                    </div>
+                    </li>
                   ))}
-                </div>
+                </ul>
 
+                {/* TODO: sin acción hasta que exista un cobro de suscripciones. */}
                 <Button className="w-full gap-2" size="lg">
-                  <Zap className="w-4 h-4" />
+                  <Zap className="h-4 w-4" />
                   Suscribirse Ahora
                 </Button>
 
-                <div className="flex items-center justify-center gap-1 text-[10px] text-muted-foreground">
-                  <Shield className="w-3 h-3" />
+                <p className="flex items-center justify-center gap-1 text-xs text-muted-foreground">
+                  <Shield className="h-3 w-3" />
                   Pago seguro · Cancela cuando quieras
-                </div>
+                </p>
               </div>
             )}
           </DialogContent>
         </Dialog>
+
+        {/* Confirmar eliminación */}
+        <AlertDialog open={!!deletingItem} onOpenChange={(open) => !open && setDeletingItem(null)}>
+          <AlertDialogContent className={cn(DIALOG_CLASS, "sm:max-w-md")}>
+            <AlertDialogHeader>
+              <AlertDialogTitle>¿Eliminar este video?</AlertDialogTitle>
+              <AlertDialogDescription className="[overflow-wrap:anywhere]">
+                «{deletingItem?.title}» dejará de aparecer en la biblioteca. No podrás recuperarlo desde la app.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancelar</AlertDialogCancel>
+              <AlertDialogAction
+                className={buttonVariants({ variant: "destructive" })}
+                onClick={() => deletingItem && handleDelete(deletingItem.id)}
+              >
+                Eliminar
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
     </DashboardLayout>
   );
