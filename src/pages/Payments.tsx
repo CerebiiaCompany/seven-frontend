@@ -261,9 +261,6 @@ export default function Payments() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   // ---- diálogos ----
-  const [payPlayer, setPayPlayer] = useState<ApiPlayer | null>(null);
-  const [selectedMonths, setSelectedMonths] = useState<string[]>([]);
-  const [checkoutData, setCheckoutData] = useState<CheckoutData | null>(null);
   const [checkoutLoading, setCheckoutLoading] = useState(false);
 
   const [historyPlayer, setHistoryPlayer] = useState<ApiPlayer | null>(null);
@@ -387,50 +384,6 @@ export default function Payments() {
   const totalDebt = [...summaries.values()].reduce((sum, s) => sum + s.debt, 0);
   const overdueCount = players.filter((p) => summaryOf(p.id)?.state === "mora").length;
   const withoutEnrollment = players.filter((p) => !summaryOf(p.id)?.active).length;
-
-  // ---- abrir pago mensual → crear cobro + obtener checkout ----
-  const openPayment = (player: ApiPlayer) => {
-    const s = summaryOf(player.id);
-    const firstUnpaid = s?.schedule.find((item) => !item.paid);
-    setSelectedMonths(firstUnpaid ? [firstUnpaid.period] : []);
-    setCheckoutData(null);
-    setPayPlayer(player);
-  };
-
-  const createMonthlyCheckout = async () => {
-    if (!payPlayer || !selectedMonths.length) {
-      toast.error("Selecciona al menos un mes");
-      return;
-    }
-    setCheckoutLoading(true);
-    try {
-      const fee = payPlayer.category?.fee ?? 0;
-      const totalCents = selectedMonths.length * fee * 100;
-      const concept =
-        selectedMonths.length === 1
-          ? `Mensualidad ${periodLabel(selectedMonths[0])}`
-          : `Mensualidades ${periodLabel(selectedMonths[0])} – ${periodLabel(selectedMonths[selectedMonths.length - 1])}`;
-
-      // Crear el cobro en el backend
-      const { data: payment } = await api.post<Payment>("/payments/", {
-        player_id: payPlayer.id,
-        type: "monthly",
-        concept,
-        amount_in_cents: totalCents,
-        period: selectedMonths[0],
-        notes: selectedMonths.length > 1 ? selectedMonths.join(", ") : "",
-      });
-
-      // Obtener datos del checkout de Wompi
-      const { data: checkout } = await api.get<CheckoutData>(`/payments/${payment.id}/checkout/`);
-      setCheckoutData(checkout);
-      setPayments((prev) => [payment, ...prev]);
-    } catch {
-      toast.error("No se pudo generar el cobro");
-    } finally {
-      setCheckoutLoading(false);
-    }
-  };
 
   // ---- renovar matrícula ----
   const confirmRenewal = async () => {
@@ -838,9 +791,6 @@ export default function Payments() {
                                   >
                                     <Banknote className="w-3.5 h-3.5" />Registrar pago
                                   </Button>
-                                  <Button size="sm" className="ml-1" onClick={() => openPayment(player)}>
-                                    Cobrar
-                                  </Button>
                                 </TableCell>
                               </TableRow>
                             );
@@ -857,9 +807,6 @@ export default function Payments() {
                 <Card className="p-4 sm:p-6">
                   <div className="mb-4">
                     <h2 className="font-display font-semibold text-lg">Control de matrículas {currentYear}</h2>
-                    <p className="text-sm text-muted-foreground">
-                      Un deportista queda activo cuando su cobro de matrícula pasa a "aprobado" en Wompi.
-                    </p>
                   </div>
                   {filtersBar}
                   <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
@@ -1058,109 +1005,6 @@ export default function Payments() {
           </>
         )}
       </div>
-
-      {/* ── DIÁLOGO: cobro mensual ── */}
-      <Dialog open={!!payPlayer} onOpenChange={(open) => { if (!open) { setPayPlayer(null); setCheckoutData(null); } }}>
-        <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto">
-          {payPlayer && !checkoutData && (
-            <>
-              <DialogHeader>
-                <DialogTitle>Generar cobro mensual</DialogTitle>
-                <DialogDescription>{payPlayer.full_name} · {payPlayer.category?.name ?? "Sin categoría"}</DialogDescription>
-              </DialogHeader>
-              <div className="space-y-4">
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <Label>Meses a cobrar</Label>
-                    <button
-                      type="button"
-                      className="text-xs text-primary"
-                      onClick={() => {
-                        const unpaid = summaryOf(payPlayer.id)?.schedule.filter((s) => !s.paid) ?? [];
-                        setSelectedMonths(
-                          selectedMonths.length === unpaid.length ? [] : unpaid.map((m) => m.period),
-                        );
-                      }}
-                    >
-                      {selectedMonths.length === (summaryOf(payPlayer.id)?.schedule.filter((s) => !s.paid).length ?? 0)
-                        ? "Ninguno" : "Todos"}
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {(summaryOf(payPlayer.id)?.schedule.filter((s) => !s.paid) ?? []).map((m) => (
-                      <label
-                        key={m.period}
-                        className={`flex items-center gap-2 p-2.5 rounded-lg border cursor-pointer text-sm ${selectedMonths.includes(m.period) ? "border-primary bg-primary/10" : ""}`}
-                      >
-                        <Checkbox
-                          checked={selectedMonths.includes(m.period)}
-                          onCheckedChange={() =>
-                            setSelectedMonths((prev) =>
-                              prev.includes(m.period)
-                                ? prev.filter((x) => x !== m.period)
-                                : [...prev, m.period],
-                            )}
-                        />
-                        <span className="flex-1 capitalize">{periodLabel(m.period)}</span>
-                        {m.overdue && <span className="text-[10px] text-destructive font-semibold">MORA</span>}
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="p-4 rounded-lg border text-center">
-                  <p className="text-xs uppercase text-muted-foreground">Total · {selectedMonths.length} mes(es)</p>
-                  <p className="text-3xl font-display font-bold mt-1">
-                    {money(selectedMonths.length * (payPlayer.category?.fee ?? 0))}
-                  </p>
-                </div>
-
-                <Button
-                  className="w-full gap-2"
-                  onClick={createMonthlyCheckout}
-                  disabled={checkoutLoading || !selectedMonths.length}
-                >
-                  {checkoutLoading
-                    ? <Loader2 className="w-4 h-4 animate-spin" />
-                    : <CreditCard className="w-4 h-4" />}
-                  Generar cobro
-                </Button>
-              </div>
-            </>
-          )}
-
-          {payPlayer && checkoutData && (
-            <>
-              <DialogHeader>
-                <DialogTitle className="flex items-center gap-2">
-                  <CheckCircle2 className="w-5 h-5 text-primary" />Cobro generado
-                </DialogTitle>
-                <DialogDescription>
-                  Referencia: <span className="font-mono">{checkoutData.reference}</span>
-                </DialogDescription>
-              </DialogHeader>
-              <div className="space-y-4">
-                <div className="p-4 rounded-lg border text-center">
-                  <p className="text-xs uppercase text-muted-foreground">Total a pagar</p>
-                  <p className="text-3xl font-display font-bold mt-1">
-                    {money(checkoutData.amount_in_cents / 100)}
-                  </p>
-                </div>
-                <Button
-                  className="w-full gap-2"
-                  onClick={() => openWompiCheckout(checkoutData.checkout_url)}
-                >
-                  <ExternalLink className="w-4 h-4" />Pagar con Wompi
-                </Button>
-                <p className="text-xs text-muted-foreground text-center">
-                  El jugador/acudiente puede pagar con tarjeta, PSE, Nequi o Bancolombia.
-                  El estado se actualiza automáticamente.
-                </p>
-              </div>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
 
       {/* ── DIÁLOGO: historial del jugador ── */}
       <Dialog open={!!historyPlayer} onOpenChange={(open) => !open && setHistoryPlayer(null)}>
