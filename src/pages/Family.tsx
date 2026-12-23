@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Card } from "@/components/ui/card";
@@ -15,7 +15,7 @@ import { toast } from "@/hooks/use-toast";
 import {
   Trophy, TrendingUp, Calendar, MessageSquare, Bell, CreditCard,
   Star, Target, Activity, ChevronRight, CheckCircle2, Clock, Plus, Trash2, Loader2, MapPin,
-  AlertTriangle, ExternalLink, UserCheck, UserX, CheckCheck, CalendarX, Banknote
+  AlertTriangle, ExternalLink, UserCheck, UserX, CheckCheck, CalendarX, Banknote, GraduationCap
 } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Area, AreaChart } from "recharts";
 import api from "@/lib/api";
@@ -53,7 +53,7 @@ interface TrainingEvent {
 /** Notificación in-app (GET /notifications/). */
 interface NotificationDto {
   id: string;
-  kind: "match_call_up" | "match_cancelled" | "payment_received";
+  kind: "match_call_up" | "match_cancelled" | "payment_received" | "payment_due";
   title: string;
   message: string;
   training_session_id: string | null;
@@ -125,6 +125,11 @@ interface PaymentStatusDto {
   last_payment: {
     id: string; concept: string; period: string; amount_in_cents: number; paid_at: string | null;
     method?: PaymentMethod;
+  } | null;
+  /** Matrícula por pagar (cobro enviado por el club); `in_progress` = Wompi aún no la confirma */
+  pending_enrollment?: {
+    id: string; concept: string; period: string; amount_in_cents: number;
+    status: OwnPaymentDto["status"]; in_progress: boolean;
   } | null;
 }
 
@@ -256,7 +261,10 @@ export default function Family() {
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatusDto | null>(null);
   const [paymentStatusLoading, setPaymentStatusLoading] = useState(true);
   const [paymentStatusError, setPaymentStatusError] = useState(false);
-  const [payingWompi, setPayingWompi] = useState(false);
+  const [payingWompi, setPayingWompi] = useState<"monthly" | "enrollment" | null>(null);
+  const pendingEnrollment = paymentStatus?.pending_enrollment;
+  const enrollmentRef = useRef<HTMLDivElement>(null);
+  const paymentCardRef = useRef<HTMLDivElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<OwnPaymentDto[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -316,12 +324,14 @@ export default function Family() {
     };
   }, [loadPaymentStatus]);
 
-  const payWithWompi = async () => {
+  const payWithWompi = async (what: "monthly" | "enrollment") => {
     // Abrimos la pestaña antes del await para que el navegador no la bloquee.
     const tab = window.open("", "_blank");
-    setPayingWompi(true);
+    setPayingWompi(what);
     try {
-      const { data } = await api.post<{ checkout_url: string }>("/payments/me/checkout/");
+      const { data } = await api.post<{ checkout_url: string }>(
+        what === "enrollment" ? "/payments/me/enrollment-checkout/" : "/payments/me/checkout/",
+      );
       if (tab) {
         tab.location.href = data.checkout_url;
         toast({ title: "Se abrió Wompi en una nueva pestaña", description: "El pago se confirma automáticamente." });
@@ -334,7 +344,7 @@ export default function Family() {
       toast({ title: "No se pudo iniciar el pago", description: message || "Inténtalo de nuevo más tarde.", variant: "destructive" });
       loadPaymentStatus();
     } finally {
-      setPayingWompi(false);
+      setPayingWompi(null);
     }
   };
 
@@ -415,6 +425,13 @@ export default function Family() {
       loadPaymentStatus();
       return;
     }
+    if (n.kind === "payment_due") {
+      setNotificationsOpen(false);
+      // Tras refrescar: a la matrícula pendiente o, si ya se pagó, al estado de pago.
+      loadPaymentStatus().then(() => setTimeout(() =>
+        (enrollmentRef.current ?? paymentCardRef.current)?.scrollIntoView({ behavior: "smooth", block: "center" }), 100));
+      return;
+    }
     const event = n.training_session_id ? events.find((e) => e.id === n.training_session_id) : undefined;
     if (event) {
       setNotificationsOpen(false);
@@ -427,6 +444,7 @@ export default function Family() {
     const selected = n.kind === "match_call_up" ? n.data?.selected : undefined;
     const Icon = cancelled ? CalendarX
       : n.kind === "payment_received" ? Banknote
+      : n.kind === "payment_due" ? CreditCard
       : n.kind === "match_call_up" ? (selected ? UserCheck : UserX) : Bell;
     return (
       <button
@@ -749,6 +767,35 @@ export default function Family() {
           )}
         </Card>
 
+        {/* Matrícula por pagar */}
+        {pendingEnrollment && (
+          <Card
+            ref={enrollmentRef}
+            className="p-5 border-[hsl(var(--kpi-amber))]/40 bg-[hsl(var(--kpi-amber))]/10 flex flex-col sm:flex-row sm:items-center gap-4"
+          >
+            <div className="flex items-start gap-3 flex-1 min-w-0">
+              <GraduationCap className="w-6 h-6 shrink-0 text-[hsl(var(--kpi-amber))]" />
+              <div className="min-w-0">
+                <p className="font-semibold">{pendingEnrollment.concept} · Pendiente de pago</p>
+                <p className="text-2xl font-display font-bold">{moneyFromCents(pendingEnrollment.amount_in_cents)}</p>
+                <p className={cn("text-xs", pendingEnrollment.status === "pending" ? "text-muted-foreground" : "text-destructive")}>
+                  {pendingEnrollment.in_progress
+                    ? "Pago en proceso: Wompi aún no lo confirma."
+                    : pendingEnrollment.status === "pending"
+                      ? "Págala en línea, o en efectivo o por transferencia con el club."
+                      : "Wompi no aprobó el pago. Puedes intentarlo de nuevo o pagar con el club."}
+                </p>
+              </div>
+            </div>
+            {!pendingEnrollment.in_progress && (
+              <Button className="gap-2" onClick={() => payWithWompi("enrollment")} disabled={!!payingWompi}>
+                {payingWompi === "enrollment" ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-4 h-4" />}
+                Pagar con Wompi
+              </Button>
+            )}
+          </Card>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {/* Main column */}
           <div className="col-span-2 space-y-4">
@@ -942,7 +989,7 @@ export default function Family() {
               )}
             </Card>
 
-            <Card className="p-5">
+            <Card ref={paymentCardRef} className="p-5">
               <h3 className="font-semibold mb-3 flex items-center gap-2">
                 <CreditCard className="w-4 h-4 text-primary" /> Estado de pago
               </h3>
@@ -970,7 +1017,7 @@ export default function Family() {
                         <p className="text-xs text-muted-foreground">
                           {paymentStatus.next_due
                             ? `Próximo pago: ${paymentDate(paymentStatus.next_due.due_date)} • ${moneyFromCents(paymentStatus.monthly_fee_in_cents)}`
-                            : "No tienes pagos pendientes."}
+                            : pendingEnrollment ? "No tienes mensualidades pendientes." : "No tienes pagos pendientes."}
                         </p>
                       ) : (
                         <div className="space-y-0.5 text-xs text-muted-foreground">
@@ -1015,10 +1062,10 @@ export default function Family() {
                         className="w-full mt-3 gap-2"
                         size="sm"
                         variant={paymentStatus.state === "atrasado" ? "destructive" : "default"}
-                        onClick={payWithWompi}
-                        disabled={payingWompi}
+                        onClick={() => payWithWompi("monthly")}
+                        disabled={!!payingWompi}
                       >
-                        {payingWompi ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-4 h-4" />}
+                        {payingWompi === "monthly" ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-4 h-4" />}
                         Pagar con Wompi
                       </Button>
                     )}

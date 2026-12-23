@@ -261,11 +261,10 @@ export default function Payments() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   // ---- diálogos ----
-  const [checkoutLoading, setCheckoutLoading] = useState(false);
-
   const [historyPlayer, setHistoryPlayer] = useState<ApiPlayer | null>(null);
   const [renewPlayer, setRenewPlayer] = useState<ApiPlayer | null>(null);
   const [renewAmount, setRenewAmount] = useState("");
+  const [renewLoading, setRenewLoading] = useState(false);
 
   const [customOpen, setCustomOpen] = useState(false);
   const [customForm, setCustomForm] = useState({
@@ -385,29 +384,26 @@ export default function Payments() {
   const overdueCount = players.filter((p) => summaryOf(p.id)?.state === "mora").length;
   const withoutEnrollment = players.filter((p) => !summaryOf(p.id)?.active).length;
 
-  // ---- renovar matrícula ----
-  const confirmRenewal = async () => {
-    if (!renewPlayer) return;
-    setCheckoutLoading(true);
+  // ---- cobrar matrícula: crea (o reenvía) el cobro y avisa en la cuenta del deportista ----
+  const sendEnrollmentCharge = async () => {
+    if (!renewPlayer || !Number(renewAmount)) return;
+    setRenewLoading(true);
     try {
-      const amount = Number(renewAmount) || DEFAULT_ENROLLMENT_FEE;
-      const { data: payment } = await api.post<Payment>("/payments/", {
+      const { data } = await api.post<Payment & { notified: boolean }>("/payments/enrollment/", {
         player_id: renewPlayer.id,
-        type: "enrollment",
-        concept: `Matrícula ${currentYear}`,
-        amount_in_cents: amount * 100,
-        period: String(currentYear),
+        amount_in_cents: Number(renewAmount) * 100,
       });
-      const { data: checkout } = await api.get<CheckoutData>(`/payments/${payment.id}/checkout/`);
-      setPayments((prev) => [payment, ...prev]);
+      const description = `${renewPlayer.full_name} · ${data.concept} · ${money(data.amount)}`;
+      if (data.notified) toast.success("Notificación enviada", { description });
+      else toast.warning("Cobro creado, pero no se pudo notificar", {
+        description: `${renewPlayer.full_name} no tiene una cuenta activa. Puedes registrar el pago en efectivo o transferencia.`,
+      });
       setRenewPlayer(null);
-      // Abrir checkout directamente
-      window.open(checkout.checkout_url, "_blank");
-      toast.success("Cobro de matrícula creado — se abrió el pago en Wompi");
-    } catch {
-      toast.error("No se pudo crear el cobro de matrícula");
+      await loadPayments();
+    } catch (error) {
+      toast.error("No se pudo enviar el cobro de matrícula", { description: apiErrorMessage(error) || undefined });
     } finally {
-      setCheckoutLoading(false);
+      setRenewLoading(false);
     }
   };
 
@@ -854,7 +850,10 @@ export default function Payments() {
                               </TableCell>
                               <TableCell>{s ? enrollmentBadge(s.active) : null}</TableCell>
                               <TableCell className="text-right whitespace-nowrap">
-                                {!s?.active && lastEnroll?.status === "pending" && !lastEnroll.wompi_id && (
+                                {!s?.active && lastEnroll && (
+                                  (lastEnroll.status === "pending" && !lastEnroll.wompi_id) ||
+                                  lastEnroll.status === "declined" || lastEnroll.status === "error"
+                                ) && (
                                   <Button
                                     variant="outline" size="sm" className="mr-1 gap-1"
                                     onClick={() => openManual(player, lastEnroll)}
@@ -867,7 +866,11 @@ export default function Payments() {
                                     size="sm"
                                     onClick={() => {
                                       setRenewPlayer(player);
-                                      setRenewAmount(String(player.category?.fee ?? DEFAULT_ENROLLMENT_FEE));
+                                      setRenewAmount(String(Math.round(Number(
+                                        lastEnroll?.status === "pending" && lastEnroll.period === String(currentYear)
+                                          ? lastEnroll.amount
+                                          : player.category?.fee ?? DEFAULT_ENROLLMENT_FEE,
+                                      ))));
                                     }}
                                   >
                                     Cobrar matrícula
@@ -1074,23 +1077,26 @@ export default function Payments() {
             <DialogTitle>Cobrar matrícula {currentYear}</DialogTitle>
             <DialogDescription>{renewPlayer?.full_name}</DialogDescription>
           </DialogHeader>
-          <div className="space-y-4">
+          <form
+            className="space-y-4"
+            onSubmit={(e) => { e.preventDefault(); sendEnrollmentCharge(); }}
+          >
             <div>
-              <Label>Valor (COP)</Label>
+              <Label htmlFor="enrollment-amount">Precio (COP)</Label>
               <Input
-                type="number"
-                value={renewAmount}
-                onChange={(e) => setRenewAmount(e.target.value)}
-                placeholder="250000"
+                id="enrollment-amount"
+                inputMode="numeric"
+                autoComplete="off"
+                value={renewAmount && money(Number(renewAmount))}
+                onChange={(e) => setRenewAmount(e.target.value.replace(/\D/g, "").replace(/^0+/, "").slice(0, 8))}
+                placeholder={money(DEFAULT_ENROLLMENT_FEE)}
               />
             </div>
-            <Button className="w-full gap-2" onClick={confirmRenewal} disabled={checkoutLoading}>
-              {checkoutLoading
-                ? <Loader2 className="w-4 h-4 animate-spin" />
-                : <GraduationCap className="w-4 h-4" />}
-              Generar cobro y abrir Wompi
+            <Button type="submit" className="w-full gap-2" disabled={renewLoading || !Number(renewAmount)}>
+              {renewLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+              Enviar notificación
             </Button>
-          </div>
+          </form>
         </DialogContent>
       </Dialog>
 
