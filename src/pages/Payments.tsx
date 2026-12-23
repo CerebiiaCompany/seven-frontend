@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/lib/api";
+import { downloadExcelReport, type ExcelReport } from "@/lib/excelReport";
 import { fetchAllPages } from "@/lib/pagination";
 import { useAuth } from "@/contexts/AuthContext";
 
@@ -243,21 +244,6 @@ const sumAmount = (charges: Payment[]) => charges.reduce((sum, p) => sum + p.amo
 
 const playersLabel = (n: number) => `${n} ${n === 1 ? "deportista" : "deportistas"}`;
 
-const downloadCSV = (rows: (string | number)[][], filename: string) => {
-  const csv = rows
-    .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(","))
-    .join("\n");
-  const url = URL.createObjectURL(
-    new Blob([String.fromCharCode(0xfeff), csv], { type: "text/csv;charset=utf-8;" }),
-  );
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(url);
-  toast.success("Archivo exportado");
-};
-
 const paymentStateBadge = (state: MembershipState) =>
   state === "mora"
     ? <Badge variant="destructive">En mora</Badge>
@@ -320,6 +306,7 @@ export default function Payments() {
     method: "cash" as "cash" | "transfer", reference: "", date: todayISO(), note: "",
   });
   const [manualLoading, setManualLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [voidingId, setVoidingId] = useState<string | null>(null);
 
   // ---- carga inicial ----
@@ -612,40 +599,69 @@ export default function Payments() {
     </div>
   );
 
-  // ---- exportar CSV ----
-  const exportPlayers = () =>
-    downloadCSV(
-      [
-        ["Deportista", "Documento", "Categoría", "Acudiente", "Teléfono", "Mensualidad", `Matrícula ${currentYear}`, "Estado", "Meses mora", "Saldo"],
-        ...filteredPlayers.map((p) => {
-          const s = summaryOf(p.id);
-          return [
-            p.full_name, p.document_id, p.category?.name ?? "", p.guardian_name,
-            p.guardian_phone, p.category?.fee ?? 0,
-            s?.active ? "Pagada" : "Pendiente",
-            s?.state === "mora" ? "En mora" : "Al día",
-            s?.overdue.length ?? 0, s?.debt ?? 0,
-          ];
-        }),
-      ],
-      "deportistas-pagos.csv",
-    );
+  // ---- exportar a Excel ----
+  const exportReport = async (report: ExcelReport) => {
+    setExporting(true);
+    try {
+      await downloadExcelReport(report);
+      toast.success("Archivo exportado");
+    } catch {
+      toast.error("No se pudo exportar el archivo", { description: "Inténtalo de nuevo." });
+    } finally {
+      setExporting(false);
+    }
+  };
 
-  const exportHistory = () =>
-    downloadCSV(
-      [
-        ["Referencia", "Deportista", "Tipo", "Concepto", "Periodo", "Monto", "Estado", "Fecha pago", "Método"],
-        ...payments.map((p) => [
-          p.reference, p.player.full_name, typeLabels[p.type],
-          p.concept, p.period, p.amount,
-          p.status_display, p.paid_at?.slice(0, 10) ?? "",
-          p.method === "wompi" || !p.method
-            ? `Wompi${p.wompi_payment_method_type ? ` (${p.wompi_payment_method_type})` : ""}`
-            : `${methodLabels[p.method]}${p.recorded_by ? ` · ${p.recorded_by.full_name}` : ""}`,
-        ]),
+  const exportPlayers = () =>
+    exportReport({
+      title: "Reporte de pagos por deportista",
+      sheet: "Pagos",
+      filePrefix: "pagos",
+      count: playersLabel(filteredPlayers.length),
+      filters: [
+        search && `Búsqueda “${search}”`,
+        categoryFilter !== "all" && `Categoría ${categoryFilter}`,
+        paymentFilter !== "all" && (paymentFilter === "mora" ? "En mora" : "Al día"),
+      ].filter((f): f is string => !!f),
+      columns: [
+        { header: "Deportista" }, { header: "Documento" }, { header: "Categoría" }, { header: "Acudiente" },
+        { header: "Teléfono" }, { header: "Mensualidad", type: "money" },
+        { header: `Matrícula ${currentYear}`, type: "status" }, { header: "Estado", type: "status" },
+        { header: "Meses mora", type: "number", total: true }, { header: "Saldo", type: "money", total: true },
       ],
-      "historial-pagos.csv",
-    );
+      rows: filteredPlayers.map((p) => {
+        const s = summaryOf(p.id);
+        return [
+          p.full_name, p.document_id, p.category?.name ?? "", p.guardian_name,
+          p.guardian_phone, p.category?.fee ?? 0,
+          s?.active ? "Pagada" : "Pendiente",
+          s?.state === "mora" ? "En mora" : "Al día",
+          s?.overdue.length ?? 0, s?.debt ?? 0,
+        ];
+      }),
+    });
+
+  // Sin total: la lista mezcla cobros aprobados, pendientes y anulados
+  const exportHistory = () =>
+    exportReport({
+      title: "Historial de pagos",
+      sheet: "Historial",
+      filePrefix: "historial-pagos",
+      count: `${payments.length} ${payments.length === 1 ? "cobro" : "cobros"}`,
+      columns: [
+        { header: "Referencia" }, { header: "Deportista" }, { header: "Tipo" }, { header: "Concepto" },
+        { header: "Periodo" }, { header: "Monto", type: "money" }, { header: "Estado", type: "status" },
+        { header: "Fecha pago", type: "date" }, { header: "Método" },
+      ],
+      rows: payments.map((p) => [
+        p.reference, p.player.full_name, typeLabels[p.type],
+        p.concept, p.period, p.amount,
+        p.status_display, p.paid_at?.slice(0, 10) ?? "",
+        p.method === "wompi" || !p.method
+          ? `Wompi${p.wompi_payment_method_type ? ` (${p.wompi_payment_method_type})` : ""}`
+          : `${methodLabels[p.method]}${p.recorded_by ? ` · ${p.recorded_by.full_name}` : ""}`,
+      ]),
+    });
 
   // ---- notificaciones (correo; SMS sin proveedor configurado) ----
   const openNotify = (ids: string[]) => {
@@ -767,8 +783,8 @@ export default function Payments() {
         >
           <Send className="w-4 h-4" />Notificar{selectedIds.length ? ` (${selectedIds.length})` : ""}
         </Button>
-        <Button variant="outline" size="sm" className="gap-2" onClick={exportPlayers}>
-          <FileDown className="w-4 h-4" />Exportar
+        <Button variant="outline" size="sm" className="gap-2" disabled={exporting} onClick={exportPlayers}>
+          {exporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" />}Exportar
         </Button>
       </div>
     </div>
@@ -787,10 +803,7 @@ export default function Payments() {
 
         {/* Cabecera */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-display font-bold">Pagos</h1>
-            <p className="text-muted-foreground mt-1">Membresías, matrículas y cobros personalizados · Wompi, efectivo o transferencia</p>
-          </div>
+          <h1 className="text-2xl sm:text-3xl font-display font-bold">Pagos</h1>
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" className="gap-2" disabled={!ready} onClick={() => setManualPickerOpen(true)}>
               <Banknote className="w-4 h-4" /> Registrar pago
@@ -1103,8 +1116,8 @@ export default function Payments() {
               <TabsContent value="history">
                 <Card className="p-4 sm:p-6">
                   <div className="flex justify-end mb-4">
-                    <Button variant="outline" className="gap-2" onClick={exportHistory}>
-                      <FileDown className="w-4 h-4" />Exportar
+                    <Button variant="outline" className="gap-2" disabled={exporting} onClick={exportHistory}>
+                      {exporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" />}Exportar
                     </Button>
                   </div>
                   <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">

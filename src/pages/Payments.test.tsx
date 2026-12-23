@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import api from "@/lib/api";
+import { downloadExcelReport } from "@/lib/excelReport";
 import Payments from "./Payments";
 
 vi.mock("@/components/DashboardLayout", () => ({
@@ -8,6 +10,7 @@ vi.mock("@/components/DashboardLayout", () => ({
 }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { role: "admin" } }) }));
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }) }));
+vi.mock("@/lib/excelReport", () => ({ downloadExcelReport: vi.fn() }));
 vi.mock("@/lib/api", () => ({ default: { get: vi.fn(), post: vi.fn() } }));
 
 const FEE = 100000;
@@ -209,5 +212,45 @@ describe("Aviso de mora por tipo", () => {
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Enviar avisos" })));
     expect(vi.mocked(api.post).mock.calls.map(([url]) => url).sort())
       .toEqual([ok, failed].map((c) => `/payments/${c.id}/notify/`).sort());
+  });
+});
+
+describe("Exportar", () => {
+  const exported = () => vi.mocked(downloadExcelReport).mock.calls[0][0];
+
+  it("exporta las filas filtradas con las columnas de siempre y avisa mientras genera", async () => {
+    total = 12;
+    let finish = () => {};
+    vi.mocked(downloadExcelReport).mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+    render(<Payments />);
+    await screen.findByText("Deportistas en mora");
+    fireEvent.change(screen.getByPlaceholderText("Buscar deportista o acudiente..."), { target: { value: "Deportista 12" } });
+    fireEvent.click(screen.getByRole("button", { name: "Exportar" }));
+    expect(screen.getByRole("button", { name: "Exportar" })).toBeDisabled();
+
+    const { columns, rows, filters } = exported();
+    expect(columns.map((c) => c.header)).toEqual([
+      "Deportista", "Documento", "Categoría", "Acudiente", "Teléfono", "Mensualidad",
+      `Matrícula ${now.getFullYear()}`, "Estado", "Meses mora", "Saldo",
+    ]);
+    expect(rows).toHaveLength(1);
+    const months = rows[0][8] as number;
+    expect(months).toBeGreaterThan(0);
+    expect(rows[0]).toEqual(["Deportista 12", "12", "Sub-14", "", "", FEE, "Pendiente", "En mora", months, months * FEE]);
+    expect(filters).toEqual(["Búsqueda “Deportista 12”"]);
+
+    await act(async () => finish());
+    expect(screen.getByRole("button", { name: "Exportar" })).toBeEnabled();
+    expect(toast.success).toHaveBeenCalledWith("Archivo exportado");
+  });
+
+  it("avisa si falla y deja reintentar", async () => {
+    total = 1;
+    vi.mocked(downloadExcelReport).mockRejectedValue(new Error("sin red"));
+    render(<Payments />);
+    await screen.findByText("Deportistas en mora");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Exportar" })));
+    expect(toast.error).toHaveBeenCalledWith("No se pudo exportar el archivo", expect.anything());
+    expect(screen.getByRole("button", { name: "Exportar" })).toBeEnabled();
   });
 });
