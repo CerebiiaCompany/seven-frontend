@@ -3,6 +3,7 @@ import { format } from "date-fns";
 import { es } from "date-fns/locale";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { KpiCard } from "@/components/KpiCard";
+import { Badge } from "@/components/ui/badge";
 import { RecentActivity } from "@/components/RecentActivity";
 import { PerformanceChart, AttendanceChart } from "@/components/DashboardCharts";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -72,11 +73,13 @@ const Dashboard = () => {
       .finally(() => setLoading(false));
   }, []);
 
-  const monthLabel = format(new Date(), "MMMM yyyy", { locale: es });
+  const today = new Date();
+  const month = format(today, "MMMM yyyy", { locale: es });
+  const monthLabel = month.charAt(0).toUpperCase() + month.slice(1);
   const subtitle =
     summary?.scope.type === "assigned"
-      ? `Tus categorías${summary.scope.categories.length ? `: ${summary.scope.categories.join(", ")}` : " (sin asignar)"} — ${monthLabel}`
-      : `Resumen general del club — ${monthLabel}`;
+      ? `Tus categorías${summary.scope.categories.length ? `: ${summary.scope.categories.join(", ")}` : " (sin asignar)"}`
+      : "Resumen general del club";
 
   const players = summary?.players;
   const attendance = summary?.attendance;
@@ -97,8 +100,14 @@ const Dashboard = () => {
           animate={{ opacity: 1, y: 0 }}
           className="mb-8"
         >
-          <h1 className="text-2xl font-display font-bold text-foreground">Dashboard</h1>
-          <p className="text-sm text-muted-foreground mt-1 first-letter:uppercase">{subtitle}</p>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h1 className="text-2xl font-display font-bold text-foreground">Dashboard</h1>
+            <Badge variant="outline" className="gap-1.5 bg-muted font-medium text-muted-foreground">
+              <CalendarDays className="w-3.5 h-3.5" aria-hidden="true" />
+              <time dateTime={format(today, "yyyy-MM")}>{monthLabel}</time>
+            </Badge>
+          </div>
+          <p className="text-sm text-muted-foreground mt-1">{subtitle}</p>
           {failed && (
             <p className="text-sm text-destructive mt-2">No se pudo cargar el resumen. Intenta recargar la página.</p>
           )}
