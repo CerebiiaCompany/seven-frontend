@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { format } from "date-fns";
 import { es } from "date-fns/locale";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { KpiCard } from "@/components/KpiCard";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { RecentActivity } from "@/components/RecentActivity";
 import { PerformanceChart, AttendanceChart } from "@/components/DashboardCharts";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -65,13 +66,17 @@ const Dashboard = () => {
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
 
-  useEffect(() => {
+  const load = useCallback(() => {
+    setLoading(true);
+    setFailed(false);
     api
       .get<DashboardSummary>("/dashboard/summary/")
       .then(({ data }) => setSummary(data))
       .catch(() => setFailed(true))
       .finally(() => setLoading(false));
   }, []);
+
+  useEffect(load, [load]);
 
   const today = new Date();
   const month = format(today, "MMMM yyyy", { locale: es });
@@ -109,7 +114,10 @@ const Dashboard = () => {
           </div>
           <p className="text-sm text-muted-foreground mt-1">{subtitle}</p>
           {failed && (
-            <p className="text-sm text-destructive mt-2">No se pudo cargar el resumen. Intenta recargar la página.</p>
+            <div role="alert" className="flex flex-wrap items-center gap-3 mt-2">
+              <p className="text-sm text-destructive">No se pudo cargar el resumen.</p>
+              <Button variant="outline" size="sm" onClick={load}>Reintentar</Button>
+            </div>
           )}
         </motion.div>
 
@@ -206,8 +214,8 @@ const Dashboard = () => {
         {/* Charts + Activity */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6 min-w-0">
-            <PerformanceChart data={performance?.monthly ?? []} scaleMax={performance?.scale_max ?? 10} loading={loading} />
-            <AttendanceChart data={attendance?.weekly ?? []} loading={loading} />
+            <PerformanceChart data={performance?.monthly ?? []} scaleMax={performance?.scale_max ?? 10} loading={loading} failed={failed} />
+            <AttendanceChart data={attendance?.weekly ?? []} loading={loading} failed={failed} />
           </div>
           <div className="min-w-0">
             <RecentActivity items={summary?.activity ?? []} loading={loading} />
