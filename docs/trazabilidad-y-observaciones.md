@@ -6,7 +6,7 @@ En el perfil de cada deportista (**Deportistas → clic en el nombre**) ahora ha
 
 - **Perfil de habilidades y Evolución**: gráficas hechas con las evaluaciones reales. Antes mostraban datos de ejemplo.
 - **Observaciones del entrenador**: notas deportivas con fecha, tipo y autor. Son internas, salvo que se decida compartirlas.
-- **Trazabilidad**: una línea de tiempo con lo que ha cambiado en la vida deportiva del jugador.
+- **Trazabilidad de posiciones**: los cambios de posición de juego, por ejemplo de mediocampista a defensa.
 - **Galería de videos**: los videos quedan guardados en la plataforma y se ven desde cualquier equipo.
 
 El deportista ve las observaciones compartidas en **Portal Futbolista → Comentarios**.
@@ -25,9 +25,17 @@ El deportista ve las observaciones compartidas en **Portal Futbolista → Coment
 
 Para corregirla o borrarla usa el lápiz o la caneca. Si apagas «Compartir», el deportista deja de verla, pero el aviso que ya recibió no se borra (el aviso no contiene el texto).
 
-### Leer la trazabilidad
+### Ver y cambiar la posición
 
-Lo más reciente aparece primero. Con **Tipo** puedes ver solo inscripción, posición, categoría y grupo, o evaluaciones. **Ver más** trae los cambios anteriores.
+En **Trazabilidad de posiciones**, «Hoy» es la posición actual. Debajo está cada cambio, con la fecha y quién lo hizo; lo más reciente aparece primero. «Posición inicial» es la que se asignó al confirmar la inscripción.
+
+Para cambiarla:
+
+1. Pulsa **Cambiar posición**.
+2. Elige la nueva: Portero, Defensa, Mediocampista o Delantero.
+3. Pulsa **Guardar**. El cambio aparece enseguida en la lista.
+
+Solo se puede cambiar la de un deportista confirmado.
 
 ### Leer las gráficas
 
@@ -51,7 +59,8 @@ Si un video no se reproduce, pulsa **Reintentar**. Si sigue igual, el navegador 
 | Ver observaciones | Todas | Todas las del deportista | No | No | No | Solo las suyas compartidas |
 | Crear observaciones | Sí | Sí | No | No | No | No |
 | Editar o eliminar observaciones | Todas | Solo las que escribió | No | No | No | No |
-| Ver trazabilidad y gráficas | Sí | Sí | No | No | No | No |
+| Ver trazabilidad de posiciones y gráficas | Sí | Sí | No | No | No | No |
+| Cambiar la posición | Sí | Sí | No | No | No | No |
 | Ver y subir videos | Sí | Sí | No | No | No | No |
 | Eliminar videos | Todos | Solo los que subió | No | No | No | No |
 
@@ -59,7 +68,7 @@ Si un video no se reproduce, pulsa **Reintentar**. Si sigue igual, el navegador 
 
 ## Qué se registra y desde cuándo
 
-Desde el día en que se active esta versión, queda guardado automáticamente, con fecha y con quién lo hizo:
+**En la trazabilidad se ven solo los cambios de posición.** La plataforma también guarda por dentro lo demás, porque la gráfica de Evolución necesita las evaluaciones. Desde el día en que se activó, queda guardado con fecha y con quién lo hizo:
 
 - El registro en la plataforma, y la confirmación o el rechazo de la inscripción.
 - Cada cambio de posición.
@@ -68,7 +77,7 @@ Desde el día en que se active esta versión, queda guardado automáticamente, c
 
 Guardar sin cambiar nada no agrega ningún registro.
 
-**Lo anterior a esa fecha:** se cargan la fecha de registro, la de confirmación o rechazo y el último valor de cada evaluación, marcado como «Valor inicial». Los valores intermedios no existen, porque la plataforma los reemplazaba. Tampoco se sabe desde cuándo tiene su posición y categoría actuales: por eso solo aparecen arriba, en «Hoy».
+**Lo anterior a esa fecha:** se cargan la fecha de registro, la de confirmación o rechazo y el último valor de cada evaluación. Los valores intermedios no existen, porque la plataforma los reemplazaba. Tampoco se sabe desde cuándo tiene su posición y categoría actuales: si un deportista ya estaba confirmado, su lista empieza vacía y muestra el primer cambio que se haga.
 
 ## Qué no se registra
 
@@ -77,9 +86,9 @@ Guardar sin cambiar nada no agrega ningún registro.
 - Las observaciones, que tienen su propia sección.
 - Los cambios de nombre de una categoría o grupo: el pasado conserva el nombre que tenía.
 
-La trazabilidad no se puede editar ni borrar desde la plataforma. Si se elimina definitivamente la cuenta del deportista, se elimina con ella.
+Los cambios ya registrados no se pueden editar ni borrar desde la plataforma. Si se elimina definitivamente la cuenta del deportista, se eliminan con ella.
 
-Hoy la posición y la categoría se asignan al confirmar la inscripción. La plataforma no tiene una pantalla para cambiarlas después: solo se puede desde el administrador interno (Django), y ese cambio también queda registrado.
+La posición y la categoría se asignan al confirmar la inscripción. Después, la posición se cambia desde el perfil. Para la categoría no hay pantalla: solo se puede desde el administrador interno (Django), y ese cambio también queda guardado.
 
 ---
 
@@ -92,7 +101,8 @@ Hoy la posición y la categoría se asignan al confirmar la inscripción. La pla
 | `GET, POST /players/{id}/observations/` | Listar (5 por página) y crear | admin, entrenador a cargo |
 | `PATCH, DELETE /players/{id}/observations/{obs}/` | Editar y eliminar | admin, autor a cargo |
 | `GET /players/me/observations/` | Observaciones compartidas propias | jugador |
-| `GET /players/{id}/history/?kind=position,category` | Trazabilidad (10 por página). `kind`: `registration`, `position`, `category`, `evaluation` | admin, entrenador a cargo |
+| `PATCH /players/{id}/position/` | Cambiar solo la posición (`{"position": "Defensa"}`, texto de máximo 30 caracteres, igual que al confirmar). Responde 422 si no está confirmado | admin, entrenador a cargo |
+| `GET /players/{id}/history/?kind=position` | Cambios guardados (10 por página). El perfil pide solo `position`; `kind` también acepta `registration`, `category` y `evaluation` | admin, entrenador a cargo |
 | `GET /players/{id}/performance/` | Datos de las dos gráficas | admin, entrenador a cargo |
 | `GET, POST /players/{id}/videos/` | Listar y subir (`multipart`, campo `video`) | admin, entrenador a cargo |
 | `DELETE /players/{id}/videos/{video}/` | Eliminar | admin, quien lo subió |

@@ -295,7 +295,12 @@ const PlayerProfile = () => {
           <div key={real.id} className="space-y-6">
             <div className="grid min-w-0 grid-cols-1 items-start gap-6 lg:grid-cols-2">
               <PlayerObservations playerId={real.id} />
-              <PlayerHistory playerId={real.id} current={team} />
+              <PlayerHistory
+                playerId={real.id}
+                current={real.position}
+                canChange={real.status === "confirmed"}
+                onPositionChanged={(position) => setReal((prev) => prev && { ...prev, position })}
+              />
             </div>
             <PlayerVideos playerId={real.id} />
           </div>

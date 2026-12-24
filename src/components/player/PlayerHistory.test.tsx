@@ -1,39 +1,86 @@
-import { render, screen } from "@testing-library/react";
+import { useState } from "react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "@/hooks/use-toast";
 import api from "@/lib/api";
-import { describeEvent, type HistoryEvent } from "@/lib/playerHistory";
 import { PlayerHistory } from "./PlayerHistory";
 import { PlayerPerformanceCharts } from "./PlayerPerformanceCharts";
 
-vi.mock("@/lib/api", () => ({ default: { get: vi.fn() } }));
+vi.mock("@/hooks/use-toast", () => ({ toast: vi.fn() }));
+vi.mock("@/lib/api", () => ({ default: { get: vi.fn(), patch: vi.fn() } }));
+
 vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 
-const event = (fields: Partial<HistoryEvent>): HistoryEvent => ({
-  id: "1", kind: "evaluation", occurred_at: "2026-12-01T15:00:00Z", actor_name: "Carla", previous: "", new: "", is_initial: false,
-  exercise_name: "Pase", measure: "rating", unit: "", previous_value: null, new_value: null, ...fields,
+const change = (id: string, previous: string, next: string) => ({
+  id, occurred_at: "2026-12-01T15:00:00Z", actor_name: "Carla", previous, new: next,
 });
+const page = (...results: unknown[]) => ({ data: { count: results.length, next: null, results } });
 
-describe("Trazabilidad", () => {
-  it.each([
-    [{ kind: "registration", new: "Pendiente" }, "Se registró en la plataforma", ""],
-    [{ kind: "registration", previous: "Pendiente", new: "Confirmado" }, "Inscripción confirmada", ""],
-    [{ kind: "registration", previous: "Confirmado", new: "Pendiente" }, "Cambio de estado", "Confirmado → Pendiente"],
-    [{ kind: "position", new: "Delantero" }, "Posición", "Sin posición → Delantero"],
-    [{ kind: "category", previous: "Sub-15 · Grupo A" }, "Categoría y grupo", "Sub-15 · Grupo A → Sin categoría"],
-    [{ previous_value: "6.00", new_value: "8.00" }, "Pase", "6/10 → 8/10"],
-    [{ new_value: "8.00", is_initial: true }, "Pase", "Valor inicial: 8/10"],
-    [{ measure: "physical", unit: "cm", new_value: "45.50" }, "Pase", "Registro: 45,5 cm"],
-    [{ measure: "physical", unit: "cm", previous_value: "45.50" }, "Pase", "Resultado eliminado (era 45,5 cm)"],
-  ] as [Partial<HistoryEvent>, string, string][])("describe %o", (fields, title, detail) => {
-    expect(describeEvent(event(fields))).toEqual({ title, detail });
+/** Como el perfil: guarda la posición de hoy. */
+function Card({ canChange = true }: { canChange?: boolean }) {
+  const [position, setPosition] = useState("Mediocampista");
+  return <PlayerHistory playerId="p1" current={position} canChange={canChange} onPositionChanged={setPosition} />;
+}
+
+async function choose(position: string) {
+  fireEvent.click(await screen.findByRole("button", { name: "Cambiar posición" }));
+  // El <select> nativo que Radix mantiene en el formulario: abrir la lista dentro de un diálogo tarda casi un minuto en jsdom.
+  fireEvent.change(screen.getByRole("dialog").querySelector("select")!, { target: { value: position } });
+}
+
+describe("Trazabilidad de posiciones", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("pide y muestra solo los cambios de posición", async () => {
+    vi.mocked(api.get).mockResolvedValue(page(change("2", "Mediocampista", "Defensa"), change("1", "", "Mediocampista")));
+    render(<Card />);
+    await screen.findByText("Mediocampista → Defensa");
+    expect(screen.getByText("Posición inicial: Mediocampista")).toBeInTheDocument();
+    expect(screen.getAllByText(/2026 · Carla/)).toHaveLength(2);
+    expect(vi.mocked(api.get).mock.calls).toEqual([["/players/p1/history/?page=1&kind=position"]]);
+    expect(screen.queryByRole("button", { name: /Filtrar/ })).not.toBeInTheDocument();
   });
 
-  it("muestra los eventos y la situación actual", async () => {
-    vi.mocked(api.get).mockResolvedValue({ data: { count: 1, next: null, results: [event({ previous_value: "6", new_value: "8" })] } });
-    render(<PlayerHistory playerId="p1" current="Sub-15 A — Volante" />);
-    await screen.findByText("6/10 → 8/10");
-    expect(screen.getByText("Hoy: Sub-15 A — Volante")).toBeInTheDocument();
-    expect(screen.getByText(/· Carla/)).toBeInTheDocument();
+  it("cambia la posición y actualiza la de hoy y la lista", async () => {
+    vi.mocked(api.get).mockResolvedValueOnce(page()).mockResolvedValue(page(change("1", "Mediocampista", "Defensa")));
+    vi.mocked(api.patch).mockResolvedValue({ data: { position: "Defensa" } });
+    render(<Card />);
+    await screen.findByText("Aún no ha cambiado de posición.");
+    fireEvent.click(screen.getByRole("button", { name: "Cambiar posición" }));
+    expect(screen.getByRole("button", { name: "Guardar" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+
+    await choose("Defensa");
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    await screen.findByText("Mediocampista → Defensa");
+    expect(api.patch).toHaveBeenCalledWith("/players/p1/position/", { position: "Defensa" });
+    expect(screen.getByText("Hoy: Defensa")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("si falla al guardar avisa, conserva el diálogo y no cambia nada", async () => {
+    vi.mocked(api.get).mockResolvedValue(page());
+    vi.mocked(api.patch).mockRejectedValue(new Error("red"));
+    render(<Card />);
+    await choose("Defensa");
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith({ title: "No se pudo cambiar la posición", variant: "destructive" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText("Hoy: Mediocampista")).toBeInTheDocument();
+    expect(api.get).toHaveBeenCalledTimes(1);
+  });
+
+  it("no ofrece cambiarla si no está confirmado o no se tiene acceso", async () => {
+    vi.mocked(api.get).mockResolvedValue(page());
+    const { unmount } = render(<Card canChange={false} />);
+    await screen.findByText("Aún no ha cambiado de posición.");
+    expect(screen.queryByRole("button", { name: "Cambiar posición" })).not.toBeInTheDocument();
+    unmount();
+
+    vi.mocked(api.get).mockRejectedValue(new Error("403"));
+    render(<Card />);
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("button", { name: "Cambiar posición" })).not.toBeInTheDocument();
   });
 });
 
