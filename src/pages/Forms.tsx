@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { DashboardLayout } from "@/components/DashboardLayout";
+import { ListPagination } from "@/components/ListPagination";
 import { motion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,6 +16,7 @@ import {
   FileText, Plus, Link2, Copy, Trash2, Users, Eye, X, Mail, Phone, MessageCircle,
   Clock, MapPin, Smartphone, Globe, Loader2,
 } from "lucide-react";
+import { usePagination } from "@/hooks/use-pagination";
 import { toast } from "@/hooks/use-toast";
 import {
   createForm as apiCreateForm,
@@ -36,6 +38,8 @@ const defaultFields: FormField[] = [
   { id: "phone", label: "Teléfono / WhatsApp", type: "phone", required: true },
   { id: "notes", label: "Comentarios adicionales", type: "textarea", required: false },
 ];
+
+const PAGE_SIZE = 12;
 
 const statusLabel: Record<Submission["status"], string> = {
   new: "Nuevo",
@@ -63,6 +67,8 @@ const Forms = () => {
   const [creating, setCreating] = useState(false);
   const [viewSub, setViewSub] = useState<Submission | null>(null);
   const [activeFormId, setActiveFormId] = useState<string>("all");
+
+  const pagination = usePagination({ total: loading ? undefined : forms.length, pageSize: PAGE_SIZE, param: "page" });
 
   // Form builder state
   const [title, setTitle] = useState("Inscripción de jugadores 2026");
@@ -119,6 +125,7 @@ const Forms = () => {
       const newForm = await apiCreateForm({ title, description, fields });
       setForms((prev) => [newForm, ...prev]);
       setOpenCreate(false);
+      pagination.goTo(1); // el nuevo queda de primero
       toast({ title: "Formulario creado", description: "Comparte el link con los candidatos." });
     } catch (err: any) {
       const message = err?.response?.data?.error?.message || "No se pudo crear el formulario";
@@ -240,13 +247,13 @@ const Forms = () => {
             <TabsTrigger value="subs" className="text-xs gap-1.5"><Users className="w-3.5 h-3.5" />Inscripciones ({subs.length})</TabsTrigger>
           </TabsList>
 
-          <TabsContent value="forms" className="space-y-3">
+          <TabsContent ref={pagination.listRef} value="forms" className="space-y-3 scroll-mt-20">
             {forms.length === 0 && (
               <div className="glass-card p-10 text-center text-sm text-muted-foreground">
                 Aún no hay formularios. Crea el primero.
               </div>
             )}
-            {forms.map((f) => {
+            {pagination.slice(forms).map((f) => {
               const count = f.submissions_count;
               return (
                 <motion.div key={f.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
@@ -270,6 +277,7 @@ const Forms = () => {
                 </motion.div>
               );
             })}
+            <ListPagination pagination={pagination} label="formularios" />
           </TabsContent>
 
           <TabsContent value="subs" className="space-y-3">

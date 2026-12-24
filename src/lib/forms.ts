@@ -1,4 +1,5 @@
 import api from "@/lib/api";
+import { fetchAllPages } from "@/lib/pagination";
 
 export type FormFieldType = "text" | "email" | "phone" | "number" | "date" | "select" | "textarea";
 
@@ -66,10 +67,8 @@ type Paginated<T> = { count: number; next: string | null; previous: string | nul
 // Administración (requiere sesión de entrenador/admin)
 // ---------------------------------------------------------------------------
 
-export async function listForms(): Promise<FormDef[]> {
-  const { data } = await api.get<Paginated<FormDef>>("/forms/", { params: { page_size: 100 } });
-  return data.results;
-}
+/** Todos los formularios, los más recientes primero. */
+export const listForms = () => fetchAllPages<FormDef>("/forms/");
 
 export async function createForm(payload: {
   title: string;
