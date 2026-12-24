@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { BrowserRouter } from "react-router-dom";
 import { AxiosError, AxiosHeaders, CanceledError, type AxiosRequestConfig } from "axios";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import api from "@/lib/api";
@@ -31,8 +32,10 @@ let fail: (reason: unknown) => void;
 const progress = (loaded: number, total?: number) =>
   act(() => config.onUploadProgress?.({ loaded, total, bytes: 0, lengthComputable: total !== undefined }));
 
+const renderContent = () => render(<BrowserRouter><Content /></BrowserRouter>);
+
 async function startUpload() {
-  render(<Content />);
+  renderContent();
   fireEvent.click(await screen.findByRole("button", { name: "Subir Contenido" }));
   const file = new File(["x"], FILE_NAME, { type: "video/mp4" });
   Object.defineProperty(file, "size", { value: 10 * MB });
@@ -130,7 +133,7 @@ describe("Contenido: subida", () => {
 describe("Contenido: biblioteca", () => {
   it("pide confirmación antes de eliminar", async () => {
     vi.mocked(api.get).mockResolvedValue({ data: [asset("1", false)] });
-    render(<Content />);
+    renderContent();
     fireEvent.click(await screen.findByRole("button", { name: "Eliminar Video 1" }));
     expect(api.delete).not.toHaveBeenCalled();
 
@@ -142,7 +145,7 @@ describe("Contenido: biblioteca", () => {
 
   it("el reproductor no ofrece descargar el video", async () => {
     vi.mocked(api.get).mockResolvedValue({ data: [{ ...asset("1", false), video: "https://api.test/v" }] });
-    render(<Content />);
+    renderContent();
     fireEvent.click(await screen.findByRole("button", { name: "Video 1" }));
 
     const video = screen.getByRole("dialog").querySelector("video")!;
@@ -160,7 +163,7 @@ describe("Contenido: biblioteca", () => {
     role = "player";
     vi.mocked(api.get).mockResolvedValue({ data: [{ ...asset("1", false), video: "https://api.test/v" }] });
     vi.mocked(api.post).mockRejectedValue(new Error("sin red"));
-    render(<Content />);
+    renderContent();
 
     const video = await openPlayer();
     expect(api.post).not.toHaveBeenCalled();
@@ -179,7 +182,7 @@ describe("Contenido: biblioteca", () => {
   it.each(["admin", "aux_admin"])("la reproducción de %s no suma vistas", async (staffRole) => {
     role = staffRole;
     vi.mocked(api.get).mockResolvedValue({ data: [{ ...asset("1", false), video: "https://api.test/v" }] });
-    render(<Content />);
+    renderContent();
     fireEvent.playing(await openPlayer());
     expect(api.post).not.toHaveBeenCalled();
   });
@@ -187,7 +190,7 @@ describe("Contenido: biblioteca", () => {
   it("el jugador solo consulta: sin subir, eliminar ni estadísticas", async () => {
     role = "player";
     vi.mocked(api.get).mockResolvedValue({ data: [asset("1", false)] });
-    render(<Content />);
+    renderContent();
     expect(await screen.findByRole("button", { name: "Video 1" })).toBeInTheDocument();
     expect(screen.getByLabelText("Buscar contenido")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Subir/ })).not.toBeInTheDocument();
@@ -229,7 +232,7 @@ describe("Contenido: Premium", () => {
     const tab = { location: { href: "" }, close: vi.fn() };
     vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
     vi.mocked(api.post).mockResolvedValue({ data: { checkout_url: "https://pago.test/x" } });
-    render(<Content />);
+    renderContent();
     await screen.findByRole("button", { name: "Ver planes Premium" });
     fireEvent.click(screen.getByRole("button", { name: "Video 1" }));
 
@@ -254,7 +257,7 @@ describe("Contenido: Premium", () => {
       videos = [{ ...asset("1", true), video: "https://api.test/v" }];
       return { data: { status: "approved" } };
     });
-    render(<Content />);
+    renderContent();
     expect(await screen.findByText("Premium hasta 23 de jun de 2027")).toBeInTheDocument();
     expect(api.post).toHaveBeenCalledWith("/payments/me/verify/", { transaction_id: "txn-1" });
     expect(window.location.search).toBe("");
@@ -274,7 +277,7 @@ describe("Contenido: Premium", () => {
       status = premiumStatus({ charge: { plan: "anual", status: result, processing: result === "pending" } });
       return { data: { status: result } };
     });
-    render(<Content />);
+    renderContent();
     await waitFor(() => expect(screen.getByText(new RegExp(text))).toBeInTheDocument());
     fireEvent.click(await screen.findByRole("button", { name: "Video 1" }));
     const pay = screen.getByRole("button", { name: "Pagar" });
@@ -284,14 +287,14 @@ describe("Contenido: Premium", () => {
 
   it("ofrece renovar cerca del vencimiento", async () => {
     status = premiumStatus({ ...ACTIVE, days_left: 7 });
-    render(<Content />);
+    renderContent();
     fireEvent.click(await screen.findByRole("button", { name: "Renovar" }));
     expect(screen.getByRole("dialog")).toHaveTextContent("se suma desde esa fecha");
   });
 
   it("si vence con la página abierta, vuelve a bloquear", async () => {
     status = premiumStatus(ACTIVE);
-    render(<Content />);
+    renderContent();
     await screen.findByText(/Premium hasta/);
     const before = calls("/content/videos/");
     status = premiumStatus();
@@ -303,7 +306,7 @@ describe("Contenido: Premium", () => {
   it.each(["admin", "aux_admin"])("%s reproduce el premium sin ver planes", async (staffRole) => {
     role = staffRole;
     videos = [{ ...asset("1", true), video: "https://api.test/v" }];
-    render(<Content />);
+    renderContent();
     fireEvent.click(await screen.findByRole("button", { name: "Video 1" }));
     expect(screen.getByRole("dialog").querySelector("video")).toHaveAttribute("src", "https://api.test/v");
     expect(screen.queryByRole("radio")).not.toBeInTheDocument();

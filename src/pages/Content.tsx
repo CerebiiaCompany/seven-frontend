@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import type { AxiosProgressEvent } from "axios";
 import api from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
@@ -200,6 +201,7 @@ function VideoCard({ item, locked, onOpen, onDelete }: VideoCardProps) {
 
 export default function Content() {
   const { user } = useAuth();
+  const navigate = useNavigate();
   // El jugador solo consulta (el backend aplica la misma regla).
   const canManage = user?.role === "admin" || user?.role === "aux_admin";
 
@@ -280,9 +282,13 @@ export default function Content() {
     loadPremium();
     // La pasarela vuelve a /content?id=<transacción>. El backend la consulta (no
     // se confía en la URL) y, si está aprobada, activa el plan.
-    const transactionId = new URLSearchParams(window.location.search).get("id");
+    const params = new URLSearchParams(window.location.search);
+    const transactionId = params.get("id");
     if (transactionId) {
-      window.history.replaceState(null, "", window.location.pathname);
+      // Con el router y no con `history`: si él conserva el `id`, cambiar de
+      // página lo devolvería a la URL y al recargar se verificaría otra vez.
+      params.delete("id");
+      navigate({ search: params.toString() }, { replace: true });
       setPaymentReturn("verifying");
       api.post<{ status: string }>("/payments/me/verify/", { transaction_id: transactionId })
         .then(({ data }) => {
@@ -314,7 +320,7 @@ export default function Content() {
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
     };
-  }, [isPlayer, loadPremium]);
+  }, [isPlayer, loadPremium, navigate]);
 
   const processing = premium?.charge?.processing ?? false;
   useEffect(() => {
