@@ -34,9 +34,8 @@ const progress = (loaded: number, total?: number) =>
 
 const renderContent = () => render(<BrowserRouter><Content /></BrowserRouter>);
 
-async function startUpload() {
-  renderContent();
-  fireEvent.click(await screen.findByRole("button", { name: "Subir Contenido" }));
+function submitUpload() {
+  fireEvent.click(screen.getByRole("button", { name: "Subir Contenido" }));
   const file = new File(["x"], FILE_NAME, { type: "video/mp4" });
   Object.defineProperty(file, "size", { value: 10 * MB });
   fireEvent.change(screen.getByLabelText("Título"), { target: { value: "Final" } });
@@ -44,9 +43,16 @@ async function startUpload() {
   fireEvent.click(screen.getByRole("button", { name: "Subir" }));
 }
 
+async function startUpload() {
+  renderContent();
+  await waitFor(() => expect(screen.queryByLabelText("Cargando contenido")).not.toBeInTheDocument());
+  submitUpload();
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   role = "admin";
+  window.history.replaceState(null, "", "/content");
   vi.mocked(api.get).mockResolvedValue({ data: [] });
   vi.mocked(api.delete).mockResolvedValue({});
   vi.mocked(api.post).mockImplementation((_url, _data, c) => {
@@ -311,5 +317,131 @@ describe("Contenido: Premium", () => {
     expect(screen.getByRole("dialog").querySelector("video")).toHaveAttribute("src", "https://api.test/v");
     expect(screen.queryByRole("radio")).not.toBeInTheDocument();
     expect(calls("/payments/me/premium/")).toBe(0);
+  });
+});
+
+describe("Contenido: paginación", () => {
+  /** Más videos que una página de la API (100). Los múltiplos de 4 son premium y los pares, de táctica. */
+  const library = (length: number) =>
+    Array.from({ length }, (_, i) => ({
+      ...asset(String(i + 1), i % 4 === 3),
+      title: `Video ${String(i + 1).padStart(3, "0")}`,
+      category: i % 2 ? "tactica" : "tecnica",
+    }));
+  const titles = () => Array.from(document.querySelectorAll("li h2"), (h) => h.textContent);
+  const go = (page: number) => fireEvent.click(screen.getByRole("button", { name: `Página ${page}` }));
+  const tab = (name: string) => fireEvent.mouseDown(screen.getByRole("tab", { name }));
+
+  const renderLibrary = async (length: number) => {
+    vi.mocked(api.get).mockResolvedValue({ data: library(length) });
+    renderContent();
+    await screen.findByRole("button", { name: "Video 001" });
+  };
+
+  it.each(["admin", "player"])("como %s se llega a todos los videos, de 12 en 12", async (viewer) => {
+    role = viewer;
+    await renderLibrary(125);
+    const seen = titles();
+    expect(seen).toHaveLength(12);
+    const next = screen.getByRole("button", { name: "Página siguiente" });
+    for (let page = 2; page <= 11; page++) {
+      fireEvent.click(next);
+      seen.push(...titles());
+    }
+    expect(seen).toEqual(library(125).map((v) => v.title));
+    expect(screen.getByText("Mostrando 121–125 de 125 videos")).toBeInTheDocument();
+  });
+
+  it("con una sola página no hay controles", async () => {
+    await renderLibrary(12);
+    expect(titles()).toHaveLength(12);
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+  });
+
+  it("los contadores y la búsqueda cubren todos los videos, y buscar vuelve a la página 1", async () => {
+    await renderLibrary(125);
+    expect(screen.getByText("Videos").nextSibling).toHaveTextContent("125");
+    go(3);
+    fireEvent.change(screen.getByLabelText("Buscar contenido"), { target: { value: "video 12" } });
+    expect(titles()).toEqual([120, 121, 122, 123, 124, 125].map((n) => `Video ${n}`));
+    fireEvent.change(screen.getByLabelText("Buscar contenido"), { target: { value: "" } });
+    expect(titles()[0]).toBe("Video 001");
+  });
+
+  it("cada pestaña recuerda su página y cambiar de categoría las reinicia", async () => {
+    await renderLibrary(125);
+    go(3);
+    tab("Premium");
+    expect(titles()[0]).toBe("Video 004");
+    go(2);
+    expect(screen.getByText("Mostrando 13–24 de 31 videos")).toBeInTheDocument();
+    tab("Todos");
+    expect(titles()[0]).toBe("Video 025");
+    tab("Premium");
+    expect(titles()[0]).toBe("Video 052");
+
+    fireEvent.click(screen.getByRole("button", { name: "Táctica" }));
+    expect(titles()[0]).toBe("Video 004");
+    tab("Todos");
+    expect(titles()[0]).toBe("Video 002");
+    expect(window.location.search).toBe("");
+  });
+
+  it("al borrar el único video de la última página pasa a la anterior", async () => {
+    await renderLibrary(25);
+    go(3);
+    fireEvent.click(screen.getByRole("button", { name: "Eliminar Video 025" }));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Eliminar" })));
+    expect(titles()[0]).toBe("Video 013");
+    expect(titles()).toHaveLength(12);
+  });
+
+  it("la subida sigue al cambiar de página, y al terminar se ve el video nuevo", async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: library(125) });
+    await startUpload();
+    progress(3 * MB, 10 * MB);
+    // El diálogo deja el resto inerte: `hidden` alcanza los controles de detrás.
+    fireEvent.click(screen.getByRole("button", { name: "Página 2", hidden: true }));
+    expect(window.location.search).toBe("?todos=2");
+    expect(config.signal!.aborted).toBe(false);
+    progress(5 * MB, 10 * MB);
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "50");
+
+    const uploaded = { ...asset("nuevo", false), title: "Final" };
+    vi.mocked(api.get).mockResolvedValue({ data: [uploaded, ...library(125)] });
+    await act(async () => respond({ data: uploaded }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(titles()[0]).toBe("Final");
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  it("al subir con filtros que ocultarían el video nuevo, los quita", async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: library(30) });
+    renderContent();
+    await screen.findByRole("button", { name: "Video 001" });
+    tab("Premium");
+    fireEvent.change(screen.getByLabelText("Buscar contenido"), { target: { value: "video 0" } });
+    submitUpload();
+    const uploaded = { ...asset("nuevo", false), title: "Final" };
+    vi.mocked(api.get).mockResolvedValue({ data: [uploaded, ...library(30)] });
+    await act(async () => respond({ data: uploaded }));
+    expect(await screen.findByText("Final")).toBeInTheDocument();
+  });
+
+  it("solo monta las miniaturas de la página visible", async () => {
+    await renderLibrary(125);
+    expect(document.querySelectorAll("li canvas")).toHaveLength(12);
+  });
+
+  it("al volver del pago conserva la página y no repite la transacción en la URL", async () => {
+    role = "player";
+    window.history.replaceState(null, "", "/content?todos=2&id=txn-1");
+    vi.mocked(api.get).mockImplementation(async (url) => ({ data: url === "/content/videos/" ? library(40) : null }));
+    vi.mocked(api.post).mockResolvedValue({ data: { status: "pending" } });
+    renderContent();
+    await screen.findByRole("button", { name: "Video 013" });
+    expect(window.location.search).toBe("?todos=2");
+    go(3);
+    expect(window.location.search).toBe("?todos=3");
   });
 });
