@@ -214,7 +214,7 @@ const PlayerProfile = () => {
         <motion.button
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          onClick={() => confirmNavigation() && navigate("/players")}
+          onClick={() => confirmNavigation() && navigate(location.state?.backTo ?? "/players")}
           className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground mb-6 transition-colors"
         >
           <ArrowLeft className="w-4 h-4" /> Volver a deportistas
