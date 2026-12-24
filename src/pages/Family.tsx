@@ -22,6 +22,7 @@ import api from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
 import { BirthdayCelebration, BirthdayChip } from "@/components/BirthdayCelebration";
+import { MyObservations } from "@/components/player/MyObservations";
 import { MyPsychologicalEvaluation } from "@/components/PsychologicalTests";
 import { NotificationItem, NotificationsDialog, UnreadBadge } from "@/components/Notifications";
 import { useNotifications, type NotificationDto } from "@/hooks/use-notifications";
@@ -408,6 +409,9 @@ export default function Family() {
     reload: loadNotifications, markRead: markNotificationRead,
   } = notificationState;
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [tab, setTab] = useState("progress");
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const [observationsKey, setObservationsKey] = useState(0);
 
   const openNotification = (n: NotificationDto) => {
     markNotificationRead(n);
@@ -427,6 +431,14 @@ export default function Family() {
           ?? paymentCardRef.current;
         card?.scrollIntoView({ behavior: "smooth", block: "center" });
       }, 100));
+      return;
+    }
+    if (n.kind === "observation_shared") {
+      setNotificationsOpen(false);
+      setTab("comments");
+      // Remonta la lista: la observación pudo compartirse después de abrir la página.
+      setObservationsKey((key) => key + 1);
+      setTimeout(() => tabsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 100);
       return;
     }
     const event = n.training_session_id ? events.find((e) => e.id === n.training_session_id) : undefined;
@@ -741,7 +753,7 @@ export default function Family() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {/* Main column */}
           <div className="col-span-2 space-y-4">
-            <Tabs defaultValue="progress">
+            <Tabs ref={tabsRef} value={tab} onValueChange={setTab} className="scroll-mt-20">
               <TabsList>
                 <TabsTrigger value="progress">Progreso</TabsTrigger>
                 <TabsTrigger value="matches">Partidos</TabsTrigger>
@@ -858,7 +870,8 @@ export default function Family() {
                 </Card>
               </TabsContent>
 
-              <TabsContent value="comments">
+              <TabsContent value="comments" className="space-y-4">
+                <MyObservations key={observationsKey} />
                 <Card className="p-6 space-y-4">
                   <div className="flex items-center justify-between">
                     <h3 className="font-semibold">Mis comentarios de entrenamiento</h3>
