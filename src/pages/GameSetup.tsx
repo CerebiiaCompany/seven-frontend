@@ -52,7 +52,7 @@ const GameSetup = () => {
     setEventsLoading(true);
     setEventsError(false);
     try {
-      const [eventsRes, boardsRes] = await Promise.all([
+      const [eventsRes, boards] = await Promise.all([
         api.get<{ results: EventOption[] }>("/training-sessions/", {
           params: { event_type: isTraining ? "training" : "match", page_size: 100 },
         }),
@@ -60,7 +60,7 @@ const GameSetup = () => {
       ]);
       setEvents(eventsRes.data.results);
       setUsedSessionIds(
-        new Set(boardsRes.results.map((b) => b.training_session?.id).filter((id): id is string => !!id)),
+        new Set(boards.map((b) => b.training_session?.id).filter((id): id is string => !!id)),
       );
     } catch {
       setEventsError(true);
