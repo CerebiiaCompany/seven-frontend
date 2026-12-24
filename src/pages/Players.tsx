@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Search, ChevronRight } from "lucide-react";
@@ -7,9 +7,12 @@ import { motion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { CheckboxFilter } from "@/components/CheckboxFilter";
+import { ListPagination } from "@/components/ListPagination";
 import { UserAvatar } from "@/components/UserAvatar";
 import { PlayerStandingBadge, type PlayerStanding } from "@/components/PlayerStandingBadge";
+import { usePagination } from "@/hooks/use-pagination";
 import api from "@/lib/api";
+import { fetchAllPages } from "@/lib/pagination";
 import { mapApiDetails } from "@/lib/playerDetails";
 
 export interface Player {
@@ -212,21 +215,19 @@ const STANDING_FILTERS: { value: StandingFilter; label: string }[] = [
 ];
 
 /**
- * Confirmados del backend. `/players/` acepta una sola `category` por petición,
+ * Todos los confirmados del backend. `/players/` acepta una sola `category` por petición,
  * así que con varias se hace una por categoría y se conserva el orden del
  * listado (más recientes primero).
  */
 const fetchConfirmed = async (categories: string[]): Promise<ApiPlayer[]> => {
-  const responses = await Promise.all(
-    (categories.length ? categories : [undefined]).map((category) =>
-      api.get<{ results: ApiPlayer[] }>("/players/", {
-        params: { status: "confirmed", category, page_size: 100 },
-      })
-    )
+  if (!categories.length) return fetchAllPages<ApiPlayer>("/players/", { status: "confirmed" });
+  const lists = await Promise.all(
+    categories.map((category) => fetchAllPages<ApiPlayer>("/players/", { status: "confirmed", category }))
   );
-  const results = responses.flatMap(({ data }) => data.results);
-  return responses.length > 1 ? results.sort((a, b) => b.created_at.localeCompare(a.created_at)) : results;
+  return lists.flat().sort((a, b) => b.created_at.localeCompare(a.created_at));
 };
+
+const PAGE_SIZE = 12;
 
 const Players = () => {
   const [players, setPlayers] = useState<Player[]>([]);
@@ -235,9 +236,11 @@ const Players = () => {
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [selectedStandings, setSelectedStandings] = useState<StandingFilter[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
   const [denied, setDenied] = useState(false);
   const lastRequest = useRef(0);
   const navigate = useNavigate();
+  const { search: pageQuery } = useLocation();
 
   useEffect(() => {
     api
@@ -258,6 +261,7 @@ const Players = () => {
       if (request !== lastRequest.current) return;
       setDenied(false);
       setPlayers(mapped);
+      setLoaded(true);
       cachePlayers(mapped);
     } catch (error) {
       if (request === lastRequest.current && isAxiosError(error) && error.response?.status === 403) {
@@ -273,8 +277,8 @@ const Players = () => {
   // Ninguno o ambos estados marcados = todos.
   const standing = selectedStandings.length === 1 ? selectedStandings[0] : null;
 
-  // El buscador solo refina en el cliente sobre el subconjunto ya filtrado
-  // por el backend (confirmados + categoría), nunca sobre el listado completo.
+  // El buscador refina en el cliente sobre todos los que devolvió el backend
+  // (confirmados + categoría), no solo sobre la página visible.
   const filtered = useMemo(
     () =>
       players.filter(
@@ -285,6 +289,16 @@ const Players = () => {
     [players, search, standing]
   );
   const hasFilters = search !== "" || selectedCategories.length > 0 || standing !== null;
+
+  const pagination = usePagination({
+    total: loaded ? filtered.length : undefined,
+    pageSize: PAGE_SIZE,
+    param: "page",
+    resetKey: JSON.stringify([search, selectedCategories, standing]),
+  });
+  // El perfil vuelve a la página desde la que se abrió.
+  const openProfile = (player: Player) =>
+    navigate(playerProfilePath(player), { state: { backTo: `/players${pageQuery}` } });
 
   if (denied) {
     return (
@@ -334,7 +348,7 @@ const Players = () => {
         </motion.div>
 
         {/* Table */}
-        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 }} className="glass-card overflow-hidden">
+        <motion.div ref={pagination.listRef} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 }} className="glass-card overflow-hidden scroll-mt-20">
           <div className="overflow-x-auto">
             <table className="w-full">
               <thead>
@@ -359,11 +373,11 @@ const Players = () => {
                     </td>
                   </tr>
                 ) : (
-                  filtered.map((player) => (
+                  pagination.slice(filtered).map((player) => (
                     <tr
                       key={player.id}
                       className="border-b border-border/50 hover:bg-muted/50 transition-colors cursor-pointer"
-                      onClick={() => navigate(playerProfilePath(player))}
+                      onClick={() => openProfile(player)}
                     >
                       <td className="px-5 py-3.5">
                         <div className="flex items-center gap-3">
@@ -395,7 +409,7 @@ const Players = () => {
                             variant="ghost"
                             size="icon"
                             className="h-8 w-8"
-                            onClick={(e) => { e.stopPropagation(); navigate(playerProfilePath(player)); }}
+                            onClick={(e) => { e.stopPropagation(); openProfile(player); }}
                             aria-label={`Ver ${player.name}`}
                           >
                             <ChevronRight className="w-4 h-4 text-muted-foreground" />
@@ -409,6 +423,7 @@ const Players = () => {
             </table>
           </div>
         </motion.div>
+        {!loading && <ListPagination pagination={pagination} label="deportistas" />}
       </div>
     </DashboardLayout>
   );
