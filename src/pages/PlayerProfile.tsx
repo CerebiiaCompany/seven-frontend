@@ -2,25 +2,23 @@ import { useLocation, useParams, useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
-import { ArrowLeft, Calendar, MapPin, Award, Video, Upload, Play, Trash2, History, ClipboardCheck, Ruler, Weight, Shirt } from "lucide-react";
-import { loadPlayers, fetchPlayer, playerProfilePath, type Player, type PositionEntry } from "./Players";
+import { ArrowLeft, Calendar, MapPin, Award, ClipboardCheck, Ruler, Weight, Shirt, Video, Upload, Play, Trash2 } from "lucide-react";
+import { loadPlayers, fetchPlayer, playerProfilePath, type Player } from "./Players";
 import { motion } from "framer-motion";
-import {
-  RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar,
-  ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip
-} from "recharts";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { UserAvatar } from "@/components/UserAvatar";
 import { PlayerStandingBadge } from "@/components/PlayerStandingBadge";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { toast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
 import { PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor, canViewPsychologicalResults } from "@/lib/exercises";
 import { PsychologicalSummary } from "@/components/PsychologicalTests";
 import { PlayerMethodologyResults } from "@/components/PlayerMethodologyResults";
+import { PlayerHistory } from "@/components/player/PlayerHistory";
 import { PlayerObservations } from "@/components/player/PlayerObservations";
+import { PlayerPerformanceCharts } from "@/components/player/PlayerPerformanceCharts";
 import api from "@/lib/api";
 
 type PlayerVideo = { id: string; name: string; url: string; createdAt: string };
@@ -43,30 +41,6 @@ const STATUS_BADGE: Record<string, { label: string; variant: "default" | "second
   rejected: { label: "Rechazado", variant: "destructive" },
 };
 
-const playerData = {
-  id: 1, name: "Juan Pérez", age: 16, category: "Sub-17", group: "", position: "Delantero",
-  rating: 82, status: "active",
-  birthdate: "2010-03-15", city: "Bogotá", photo: null as string | null,
-};
-
-const radarData = [
-  { skill: "Técnica", value: 82 },
-  { skill: "Velocidad", value: 75 },
-  { skill: "Táctica", value: 78 },
-  { skill: "Resistencia", value: 70 },
-  { skill: "Definición", value: 85 },
-  { skill: "Pase", value: 72 },
-];
-
-const evolutionData = [
-  { month: "Oct", rating: 72 },
-  { month: "Nov", rating: 74 },
-  { month: "Dic", rating: 75 },
-  { month: "Ene", rating: 78 },
-  { month: "Feb", rating: 80 },
-  { month: "Mar", rating: 82 },
-];
-
 const findCachedPlayer = (idOrSlug: string | undefined) =>
   loadPlayers().find((p) => p.slug === idOrSlug || String(p.id) === String(idOrSlug)) ?? null;
 
@@ -78,8 +52,8 @@ const PlayerProfile = () => {
   const { user } = useAuth();
   // Resultados psicológicos confidenciales: solo el psicólogo (ni admin ni entrenadores).
   const canSeePsychology = canViewPsychologicalResults(user?.role);
-  // Resultados de metodologías NO psicológicas (el backend excluye la psicológica).
-  const canSeeMethodologyResults = allowedMethodologiesFor(user?.role).some((m) => m !== PSYCHOLOGICAL_CATEGORY);
+  // Administrador y entrenador: resultados NO psicológicos, observaciones, trazabilidad y videos.
+  const canSeeSportsData = allowedMethodologiesFor(user?.role).some((m) => m !== PSYCHOLOGICAL_CATEGORY);
   const canonicalizedSlug = useRef<string | null>(null);
   // Se muestra de inmediato lo que haya en caché (si se llegó desde el
   // listado) y se reemplaza en cuanto responde el backend, para que un
@@ -87,6 +61,7 @@ const PlayerProfile = () => {
   const [real, setReal] = useState<Player | null>(() => findCachedPlayer(id));
   const [loading, setLoading] = useState(true);
   const [denied, setDenied] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!id) return;
@@ -125,20 +100,8 @@ const PlayerProfile = () => {
     };
     // Solo debe resolverse de nuevo cuando cambia el segmento de la URL.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+  }, [id, attempt]);
 
-  const player = real
-    ? {
-        ...playerData,
-        name: real.name,
-        age: real.age,
-        city: real.city || "—",
-        category: real.category,
-        group: real.group,
-        position: real.position,
-        photo: real.photo,
-      }
-    : playerData;
   const statusBadge = STATUS_BADGE[real?.status ?? ""] ?? null;
 
   // Datos físicos diligenciados en la inscripción (solo vienen en el detalle).
@@ -210,7 +173,6 @@ const PlayerProfile = () => {
       hint: attendance && attendance.excused > 0 ? `+ ${attendance.excused} con excusa` : undefined,
     },
   ];
-  const positionHistory: PositionEntry[] = real?.positionHistory ?? [];
   // Los videos locales siguen ligados al UUID, que no cambia con la URL.
   const videosKey = `sf_player_videos_${real?.id || id || "default"}`;
   const [videos, setVideos] = useState<PlayerVideo[]>([]);
@@ -259,6 +221,21 @@ const PlayerProfile = () => {
     );
   }
 
+  if (!real) {
+    return (
+      <DashboardLayout>
+        <div className="p-4 sm:p-6 lg:p-8 max-w-[1400px] min-w-0">
+          <Card className="p-6 text-sm text-muted-foreground" role="alert">
+            No se pudo cargar el deportista.{" "}
+            <button type="button" className="underline" onClick={() => setAttempt((n) => n + 1)}>Reintentar</button>
+          </Card>
+        </div>
+      </DashboardLayout>
+    );
+  }
+
+  const team = `${real.category}${real.group ? ` ${real.group}` : ""} — ${real.position}`;
+
   return (
     <DashboardLayout>
       <div className="p-4 sm:p-6 lg:p-8 max-w-[1400px] min-w-0">
@@ -276,13 +253,13 @@ const PlayerProfile = () => {
         <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} className="glass-card p-4 sm:p-6 mb-6 min-w-0">
           <div className="flex flex-col sm:flex-row items-start gap-5 min-w-0">
             <UserAvatar
-              photoUrl={player.photo}
-              name={player.name}
+              photoUrl={real.photo}
+              name={real.name}
               className="w-16 h-16 rounded-2xl text-xl font-display text-primary"
             />
             <div className="flex-1 min-w-0 w-full">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-1 min-w-0">
-                <h1 className="text-xl sm:text-2xl font-display font-bold text-foreground break-words [overflow-wrap:anywhere] min-w-0">{player.name}</h1>
+                <h1 className="text-xl sm:text-2xl font-display font-bold text-foreground break-words [overflow-wrap:anywhere] min-w-0">{real.name}</h1>
                 {real?.status === "confirmed" ? (
                   <PlayerStandingBadge standing={real.standing === "inactive" ? "inactive" : "active"} reason={real.standingReason} />
                 ) : (
@@ -290,10 +267,10 @@ const PlayerProfile = () => {
                 )}
               </div>
               <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-sm text-muted-foreground mt-2 min-w-0">
-                <span className="flex items-center gap-1"><Calendar className="w-3.5 h-3.5 shrink-0" /> {player.age} años</span>
-                <span className="flex items-center gap-1 min-w-0 break-words"><MapPin className="w-3.5 h-3.5 shrink-0" /> {player.city}</span>
+                <span className="flex items-center gap-1"><Calendar className="w-3.5 h-3.5 shrink-0" /> {real.age} años</span>
+                <span className="flex items-center gap-1 min-w-0 break-words"><MapPin className="w-3.5 h-3.5 shrink-0" /> {real.city || "—"}</span>
                 <span className="flex items-center gap-1 min-w-0 break-words">
-                  <Award className="w-3.5 h-3.5 shrink-0" /> {player.category}{player.group ? ` ${player.group}` : ""} — {player.position}
+                  <Award className="w-3.5 h-3.5 shrink-0" /> {team}
                 </span>
               </div>
               {physicalData.length > 0 && (
@@ -305,10 +282,6 @@ const PlayerProfile = () => {
                   ))}
                 </div>
               )}
-            </div>
-            <div className="text-center px-4 self-center sm:self-auto">
-              <p className="text-4xl font-display font-bold text-primary">{player.rating}</p>
-              <p className="text-xs text-muted-foreground mt-1">Rating General</p>
             </div>
           </div>
         </motion.div>
@@ -334,76 +307,27 @@ const PlayerProfile = () => {
           ))}
         </div>
 
-        {/* Charts */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6 min-w-0">
-          <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }} className="glass-card p-4 sm:p-5 min-w-0">
-            <h3 className="font-display font-semibold text-foreground mb-4">Perfil de Habilidades</h3>
-            <ResponsiveContainer width="100%" height={260}>
-              <RadarChart data={radarData}>
-                <PolarGrid stroke="hsl(214, 20%, 90%)" />
-                <PolarAngleAxis dataKey="skill" tick={{ fontSize: 11, fill: "hsl(215, 12%, 50%)" }} />
-                <PolarRadiusAxis angle={30} domain={[0, 100]} tick={{ fontSize: 10 }} />
-                <Radar name="Habilidades" dataKey="value" stroke="hsl(153, 60%, 38%)" fill="hsl(153, 60%, 38%)" fillOpacity={0.2} strokeWidth={2} />
-              </RadarChart>
-            </ResponsiveContainer>
-          </motion.div>
+        {canSeeSportsData && (
+          <>
+            <PlayerPerformanceCharts key={real.id} playerId={real.id} />
+            <PlayerMethodologyResults playerId={real.id} />
+          </>
+        )}
 
-          <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.25 }} className="glass-card p-4 sm:p-5 min-w-0">
-            <h3 className="font-display font-semibold text-foreground mb-1">Evolución del Rating</h3>
-            <p className="text-xs text-muted-foreground mb-4">Últimos 6 meses</p>
-            <ResponsiveContainer width="100%" height={230}>
-              <LineChart data={evolutionData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="hsl(214, 20%, 90%)" />
-                <XAxis dataKey="month" tick={{ fontSize: 12 }} stroke="hsl(215, 12%, 50%)" />
-                <YAxis domain={[60, 100]} tick={{ fontSize: 12 }} stroke="hsl(215, 12%, 50%)" />
-                <Tooltip contentStyle={{ background: "hsl(0,0%,100%)", border: "1px solid hsl(214,20%,90%)", borderRadius: "8px", fontSize: "12px" }} />
-                <Line type="monotone" dataKey="rating" stroke="hsl(153, 60%, 38%)" strokeWidth={2.5} dot={{ fill: "hsl(153, 60%, 38%)", r: 4 }} />
-              </LineChart>
-            </ResponsiveContainer>
-          </motion.div>
-        </div>
-
-        {canSeeMethodologyResults && real?.id && <PlayerMethodologyResults playerId={real.id} />}
-
-        {canSeePsychology && real?.id && (
+        {canSeePsychology && (
           <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.28 }} className="mb-6">
             <PsychologicalSummary playerId={real.id} />
           </motion.div>
         )}
 
-        {canSeeMethodologyResults && real?.id && <PlayerObservations key={real.id} playerId={real.id} />}
-
-        {/* Position traceability */}
-        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.32 }} className="glass-card p-4 sm:p-5 mt-6 min-w-0">
-          <div className="flex items-center gap-2 mb-4">
-            <History className="w-4 h-4 text-primary" />
-            <h3 className="font-display font-semibold text-foreground">Trazabilidad de posiciones</h3>
-            <Badge variant="secondary" className="text-[10px]">{positionHistory.length}</Badge>
+        {canSeeSportsData && (
+          <div key={real.id} className="space-y-6">
+            <div className="grid min-w-0 grid-cols-1 items-start gap-6 lg:grid-cols-2">
+              <PlayerObservations playerId={real.id} />
+              <PlayerHistory playerId={real.id} current={team} />
+            </div>
           </div>
-          {positionHistory.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              Aún no hay cambios registrados. La posición actual es <span className="text-foreground font-medium">{player.position}</span>.
-            </p>
-          ) : (
-            <ol className="relative border-l border-border/70 ml-2 space-y-4">
-              {positionHistory.map((h, i) => (
-                <li key={h.id} className="pl-5 min-w-0">
-                  <span className={`absolute -left-[5px] mt-1.5 w-2.5 h-2.5 rounded-full ${i === 0 ? "bg-primary" : "bg-muted-foreground/50"}`} />
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-sm font-medium text-foreground">{h.position}</p>
-                    {i === 0 && <Badge className="text-[10px]">Actual</Badge>}
-                    <span className="text-xs text-muted-foreground">Temporada {h.season}</span>
-                  </div>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    {new Date(h.date).toLocaleDateString("es-CO", { day: "2-digit", month: "short", year: "numeric" })}
-                    {h.by ? ` · ${h.by}` : ""}
-                  </p>
-                  {h.note && <p className="text-sm text-foreground mt-1 break-words">{h.note}</p>}
-                </li>
-              ))}
-            </ol>
-          )}
-        </motion.div>
+        )}
 
         {/* Video gallery */}
         <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.35 }} className="glass-card p-4 sm:p-5 mt-6 min-w-0">

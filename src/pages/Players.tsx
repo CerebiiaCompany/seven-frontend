@@ -12,20 +12,6 @@ import { PlayerStandingBadge, type PlayerStanding } from "@/components/PlayerSta
 import api from "@/lib/api";
 import { mapApiDetails } from "@/lib/playerDetails";
 
-// ---------------------------------------------------------------------------
-// Tipos compartidos con PlayerProfile.tsx (trazabilidad de posición y ficha
-// local de video/observaciones, que aún no tienen respaldo en el backend).
-// ---------------------------------------------------------------------------
-
-export interface PositionEntry {
-  id: string;
-  position: string;
-  season: string;
-  date: string;
-  note?: string;
-  by?: string;
-}
-
 export interface Player {
   id: string;
   // Opcional: la caché `sf_players` puede traer fichas anteriores al slug.
@@ -47,7 +33,6 @@ export interface Player {
   // Paz y salvo (solo confirmados): "inactive" = en mora (mensualidades vencidas).
   standing?: PlayerStanding | null;
   standingReason?: string;
-  positionHistory?: PositionEntry[];
   // Ficha completa de inscripción: solo viene de `fetchPlayer` (detalle) y
   // nunca se guarda en la caché local, porque incluye datos sensibles.
   details?: PlayerDetails;
