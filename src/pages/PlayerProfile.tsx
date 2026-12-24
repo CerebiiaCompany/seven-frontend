@@ -2,16 +2,13 @@ import { useLocation, useParams, useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
-import { ArrowLeft, Calendar, MapPin, Award, ClipboardCheck, Ruler, Weight, Shirt, Video, Upload, Play, Trash2 } from "lucide-react";
+import { ArrowLeft, Calendar, MapPin, Award, ClipboardCheck, Ruler, Weight, Shirt } from "lucide-react";
 import { loadPlayers, fetchPlayer, playerProfilePath, type Player } from "./Players";
 import { motion } from "framer-motion";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { UserAvatar } from "@/components/UserAvatar";
 import { PlayerStandingBadge } from "@/components/PlayerStandingBadge";
-import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { toast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
 import { PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor, canViewPsychologicalResults } from "@/lib/exercises";
 import { PsychologicalSummary } from "@/components/PsychologicalTests";
@@ -19,9 +16,9 @@ import { PlayerMethodologyResults } from "@/components/PlayerMethodologyResults"
 import { PlayerHistory } from "@/components/player/PlayerHistory";
 import { PlayerObservations } from "@/components/player/PlayerObservations";
 import { PlayerPerformanceCharts } from "@/components/player/PlayerPerformanceCharts";
+import { PlayerVideos } from "@/components/player/PlayerVideos";
+import { confirmNavigation } from "@/lib/navigation-guard";
 import api from "@/lib/api";
-
-type PlayerVideo = { id: string; name: string; url: string; createdAt: string };
 
 // Resumen real de asistencia (`/training-sessions/player-attendance/{id}/`).
 type AttendanceSummary = {
@@ -173,32 +170,6 @@ const PlayerProfile = () => {
       hint: attendance && attendance.excused > 0 ? `+ ${attendance.excused} con excusa` : undefined,
     },
   ];
-  // Los videos locales siguen ligados al UUID, que no cambia con la URL.
-  const videosKey = `sf_player_videos_${real?.id || id || "default"}`;
-  const [videos, setVideos] = useState<PlayerVideo[]>([]);
-  const [playing, setPlaying] = useState<PlayerVideo | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    try { setVideos(JSON.parse(localStorage.getItem(videosKey) || "[]")); } catch {}
-  }, [videosKey]);
-
-  const persist = (v: PlayerVideo[]) => { setVideos(v); localStorage.setItem(videosKey, JSON.stringify(v)); };
-
-  const handleFiles = (files: FileList | null) => {
-    if (!files) return;
-    const added: PlayerVideo[] = [];
-    Array.from(files).forEach((f) => {
-      if (!f.type.startsWith("video/")) return;
-      added.push({ id: `v-${Date.now()}-${Math.random()}`, name: f.name, url: URL.createObjectURL(f), createdAt: new Date().toISOString() });
-    });
-    if (added.length === 0) { toast({ title: "Solo se permiten videos", variant: "destructive" }); return; }
-    persist([...added, ...videos]);
-    toast({ title: `${added.length} video(s) agregado(s)` });
-  };
-
-  const removeVideo = (vid: string) => persist(videos.filter((v) => v.id !== vid));
-
   if (denied) {
     return (
       <DashboardLayout>
@@ -243,7 +214,7 @@ const PlayerProfile = () => {
         <motion.button
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          onClick={() => navigate("/players")}
+          onClick={() => confirmNavigation() && navigate("/players")}
           className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground mb-6 transition-colors"
         >
           <ArrowLeft className="w-4 h-4" /> Volver a deportistas
@@ -326,58 +297,9 @@ const PlayerProfile = () => {
               <PlayerObservations playerId={real.id} />
               <PlayerHistory playerId={real.id} current={team} />
             </div>
+            <PlayerVideos playerId={real.id} />
           </div>
         )}
-
-        {/* Video gallery */}
-        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.35 }} className="glass-card p-4 sm:p-5 mt-6 min-w-0">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-            <div className="flex items-center gap-2 min-w-0">
-              <Video className="w-4 h-4 text-primary" />
-              <h3 className="font-display font-semibold text-foreground">Galería de Videos</h3>
-              <Badge variant="secondary" className="text-[10px]">{videos.length}</Badge>
-            </div>
-            <input ref={fileRef} type="file" accept="video/*" multiple className="hidden" onChange={(e) => { handleFiles(e.target.files); e.target.value = ""; }} />
-            <Button size="sm" onClick={() => fileRef.current?.click()}><Upload className="w-3.5 h-3.5" />Subir videos</Button>
-          </div>
-          {videos.length === 0 ? (
-            <div
-              onClick={() => fileRef.current?.click()}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => { e.preventDefault(); handleFiles(e.dataTransfer.files); }}
-              className="border-2 border-dashed border-border rounded-xl p-6 sm:p-10 text-center cursor-pointer hover:bg-muted/30 transition-colors"
-            >
-              <Video className="w-8 h-8 text-muted-foreground mx-auto mb-2" />
-              <p className="text-sm text-foreground font-medium">Arrastra videos aquí o haz clic</p>
-              <p className="text-xs text-muted-foreground mt-1">MP4, MOV, WebM</p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-              {videos.map((v) => (
-                <div key={v.id} className="group relative rounded-xl overflow-hidden border border-border bg-muted/40 aspect-video">
-                  <video src={v.url} className="w-full h-full object-cover" muted preload="metadata" />
-                  <button onClick={() => setPlaying(v)} className="absolute inset-0 bg-black/0 group-hover:bg-black/40 transition-colors flex items-center justify-center">
-                    <div className="w-10 h-10 rounded-full bg-white/90 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                      <Play className="w-4 h-4 text-foreground ml-0.5" />
-                    </div>
-                  </button>
-                  <button onClick={() => removeVideo(v.id)} className="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-black/60 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                  <div className="absolute bottom-0 inset-x-0 px-2 py-1 bg-gradient-to-t from-black/70 to-transparent">
-                    <p className="text-[10px] text-white truncate">{v.name}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </motion.div>
-
-        <Dialog open={!!playing} onOpenChange={(o) => !o && setPlaying(null)}>
-          <DialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-3xl p-2">
-            {playing && <video src={playing.url} controls autoPlay className="w-full rounded-lg" />}
-          </DialogContent>
-        </Dialog>
       </div>
     </DashboardLayout>
   );
