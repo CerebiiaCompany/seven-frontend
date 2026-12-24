@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
+import { ListPagination } from "@/components/ListPagination";
 import { motion } from "framer-motion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,6 +13,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Gamepad2, Dumbbell, Trash2, Plus, Clock, CalendarDays } from "lucide-react";
 import { toast } from "sonner";
+import { usePagination } from "@/hooks/use-pagination";
 import { type BoardListItem, boardPath, listBoards, deleteBoard } from "./Games";
 
 const formatDateTime = (iso: string) =>
@@ -63,6 +65,8 @@ const MiniPitch = ({ training = false }: { training?: boolean }) => (
   </svg>
 );
 
+const PAGE_SIZE = 12;
+
 /**
  * "Juegos" (pizarra táctica) y "Entrenamiento" comparten el mismo modelo y
  * editor (GameSetup → GameEditor); lo único que los distingue es
@@ -70,32 +74,42 @@ const MiniPitch = ({ training = false }: { training?: boolean }) => (
  * aquí es el mismo historial filtrado por ese campo.
  */
 const Gamification = () => {
-  const [searchParams] = useSearchParams();
-  const [mode, setMode] = useState<"lineup" | "training">(
-    searchParams.get("tab") === "training" ? "training" : "lineup",
-  );
-  const isTrainingMode = mode === "training";
+  // La pestaña va en la URL, junto a la página, para volver a la misma desde el editor.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const isTrainingMode = searchParams.get("tab") === "training";
+  const mode = isTrainingMode ? "training" : "lineup";
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [boards, setBoards] = useState<BoardListItem[]>([]);
   const [boardsLoading, setBoardsLoading] = useState(true);
   const [boardsDenied, setBoardsDenied] = useState(false);
   const [brokenThumbnails, setBrokenThumbnails] = useState<Set<string>>(new Set());
 
-  const loadBoards = useCallback(async () => {
+  useEffect(() => {
+    // Al cambiar de pestaña se descarta la respuesta de la anterior.
+    let cancelled = false;
     setBoardsLoading(true);
-    try {
-      const { results } = await listBoards({ board_type: isTrainingMode ? "training" : "game" });
-      setBoardsDenied(false);
-      setBoards(results);
-    } catch (error) {
-      if (isAxiosError(error) && error.response?.status === 403) setBoardsDenied(true);
-    } finally {
-      setBoardsLoading(false);
-    }
+    listBoards({ board_type: isTrainingMode ? "training" : "game" })
+      .then((results) => {
+        if (cancelled) return;
+        setBoardsDenied(false);
+        setBoards(results);
+      })
+      .catch((error) => {
+        if (!cancelled && isAxiosError(error) && error.response?.status === 403) setBoardsDenied(true);
+      })
+      .finally(() => {
+        if (!cancelled) setBoardsLoading(false);
+      });
+    return () => { cancelled = true; };
   }, [isTrainingMode]);
 
-  useEffect(() => { loadBoards(); }, [loadBoards]);
+  const pagination = usePagination({
+    total: boardsLoading ? undefined : boards.length,
+    pageSize: PAGE_SIZE,
+    param: "page",
+  });
 
   const handleDeleteBoard = async (id: string) => {
     try {
@@ -128,7 +142,7 @@ const Gamification = () => {
         </motion.div>
 
         {/* Mode */}
-        <Tabs value={mode} onValueChange={(v) => setMode(v as "lineup" | "training")} className="mb-4">
+        <Tabs value={mode} onValueChange={(v) => setSearchParams(v === "training" ? { tab: v } : {}, { replace: true })} className="mb-4">
           <TabsList>
             <TabsTrigger value="lineup">Juegos</TabsTrigger>
             <TabsTrigger value="training">Entrenamiento</TabsTrigger>
@@ -169,8 +183,9 @@ const Gamification = () => {
               </Button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3">
-              {boards.map((board, i) => {
+            <>
+            <div ref={pagination.listRef} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3 scroll-mt-20">
+              {pagination.slice(boards).map((board, i) => {
                 const hasThumb = !!board.thumbnail && !brokenThumbnails.has(board.id);
                 const cardTitle = [
                   board.name,
@@ -191,7 +206,7 @@ const Gamification = () => {
                     {/* Botón que cubre toda la tarjeta: abre el tablero */}
                     <button
                       type="button"
-                      onClick={() => navigate(boardPath(board))}
+                      onClick={() => navigate(boardPath(board), { state: { backTo: location.pathname + location.search } })}
                       className="absolute inset-0 z-0 rounded-[inherit] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
                       aria-label={`Abrir ${board.name}`}
                       title={cardTitle}
@@ -272,6 +287,8 @@ const Gamification = () => {
                 );
               })}
             </div>
+            <ListPagination pagination={pagination} label={isTrainingMode ? "sesiones" : "juegos"} />
+            </>
           )}
         </motion.div>
       </div>

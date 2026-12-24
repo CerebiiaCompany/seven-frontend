@@ -700,7 +700,7 @@ const GameEditor = () => {
       <div className="p-4 sm:p-6 lg:p-8 max-w-[1400px]">
         <motion.button
           initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-          onClick={() => navigate(isTrainingView ? "/gamification?tab=training" : "/gamification")}
+          onClick={() => navigate(location.state?.backTo ?? (isTrainingView ? "/gamification?tab=training" : "/gamification"))}
           className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground mb-4 transition-colors"
         >
           <ArrowLeft className="w-4 h-4" /> {isTrainingView ? "Volver a Entrenamiento" : "Volver a Juegos"}

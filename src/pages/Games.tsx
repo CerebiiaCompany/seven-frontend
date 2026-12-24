@@ -1,4 +1,5 @@
 import api from "@/lib/api";
+import { fetchAllPages } from "@/lib/pagination";
 
 // ---------------------------------------------------------------------------
 // Tipos + fetchers de "Juegos" (pizarra táctica), compartidos entre el
@@ -50,10 +51,9 @@ export interface BoardDetail extends BoardListItem {
 export const boardPath = (board: Pick<BoardListItem, "id" | "slug">) =>
   `/gamification/${board.slug || board.id}`;
 
-export const listBoards = async (params?: { category?: string; group?: string; board_type?: BoardType }) => {
-  const { data } = await api.get<{ results: BoardListItem[]; count: number }>("/boards/", { params });
-  return data;
-};
+/** Todos los juegos o sesiones guardados, los editados más recientemente primero. */
+export const listBoards = (params?: { category?: string; group?: string; board_type?: BoardType }) =>
+  fetchAllPages<BoardListItem>("/boards/", params);
 
 /** `idOrSlug`: el backend resuelve tanto el UUID como el slug. */
 export const getBoard = async (idOrSlug: string) => {
