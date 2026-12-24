@@ -8,6 +8,7 @@ import {
 import { FileDown, LoaderCircle, Pencil, Plus, Scale, Search, Trash2, TrendingDown, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
 import { DashboardLayout } from "@/components/DashboardLayout";
+import { ListPagination } from "@/components/ListPagination";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -22,6 +23,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { usePagination } from "@/hooks/use-pagination";
 import {
   EXPENSE_CATEGORIES, EXPENSE_PAYMENT_METHODS, expenseCategoryLabel, expenseMethodLabel,
   balanceFor, compactMoney, incomeByType, money, useDeleteExpense, useExpenses, useSaveExpense,
@@ -31,6 +33,7 @@ import { fetchAllPages } from "@/lib/pagination";
 import type { Payment } from "@/pages/Payments";
 
 const MONTH_LABELS = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+const PAGE_SIZE = 10;
 const CHART_COLORS = ["--kpi-green", "--kpi-blue", "--kpi-amber", "--kpi-red", "--primary", "--muted-foreground"];
 
 const tooltipStyle: CSSProperties = {
@@ -159,6 +162,12 @@ export default function Finance() {
     .filter((e) => `${e.concept} ${e.provider} ${e.notes}`.toLowerCase().includes(search.toLowerCase())
       && (categoryFilter === "all" || e.category === categoryFilter))
     .sort((a, b) => b.date.localeCompare(a.date));
+  // Solo recorta las filas visibles: totales, gráficas y exportación usan las listas completas.
+  const expensesPagination = usePagination({
+    total: expensesQuery.data && filteredExpenses.length,
+    pageSize: PAGE_SIZE,
+    resetKey: JSON.stringify([month, search, categoryFilter]),
+  });
 
   const openCreate = () => {
     setEditingId(null);
@@ -343,7 +352,7 @@ export default function Finance() {
             </Card>
           </TabsContent>
 
-          <TabsContent value="expenses">
+          <TabsContent value="expenses" ref={expensesPagination.listRef} className="scroll-mt-20">
             <Card className="p-4 sm:p-6">
               <div className="flex flex-col sm:flex-row gap-3 mb-4">
                 <div className="relative flex-1 sm:max-w-xs">
@@ -386,7 +395,7 @@ export default function Finance() {
                           {expenses.length ? "Ningún egreso coincide con el filtro" : `Sin egresos registrados en ${year}`}
                         </TableCell>
                       </TableRow>
-                    ) : filteredExpenses.map((expense) => (
+                    ) : expensesPagination.slice(filteredExpenses).map((expense) => (
                       <TableRow key={expense.id}>
                         <TableCell className="text-sm whitespace-nowrap">
                           {new Date(`${expense.date}T00:00:00`).toLocaleDateString("es-CO")}
@@ -412,6 +421,7 @@ export default function Finance() {
                   </TableBody>
                 </Table>
               </div>
+              <ListPagination pagination={expensesPagination} label="egresos" />
             </Card>
           </TabsContent>
         </Tabs>
