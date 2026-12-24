@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
+import { ListPagination } from "@/components/ListPagination";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -22,6 +23,7 @@ import api from "@/lib/api";
 import { downloadExcelReport, type ExcelReport } from "@/lib/excelReport";
 import { fetchAllPages } from "@/lib/pagination";
 import { useAuth } from "@/contexts/AuthContext";
+import { usePagination, type PaginationState } from "@/hooks/use-pagination";
 
 // ---------------------------------------------------------------------------
 // Tipos que coinciden con el backend
@@ -138,6 +140,7 @@ interface ScheduleItem {
 // Helpers
 // ---------------------------------------------------------------------------
 
+const PAGE_SIZE = 10;
 const DEFAULT_ENROLLMENT_FEE = 250000;
 const now = new Date();
 const currentYear = now.getFullYear();
@@ -389,6 +392,22 @@ export default function Payments() {
     );
   });
 
+  // ---- listas de cobros, la más reciente primero ----
+  const customCharges = payments.filter((p) => p.type === "custom");
+  // Un plan Premium cambiado por otro antes de pagarlo no aporta nada aquí
+  const premiumCharges = payments.filter((p) => p.type === "premium" && (p.status !== "voided" || p.paid_at));
+  const history = [...payments].sort(newestFirst);
+
+  // ---- paginación ----
+  // Solo recorta las filas visibles: tarjetas, avisos y Excel usan las listas completas.
+  // Vive aquí y no en cada pestaña para que cada una recuerde su página al volver.
+  const filtersKey = JSON.stringify([search, categoryFilter, paymentFilter]);
+  const membershipsPagination = usePagination({ total: filteredPlayers.length, pageSize: PAGE_SIZE, resetKey: filtersKey });
+  const enrollmentsPagination = usePagination({ total: filteredPlayers.length, pageSize: PAGE_SIZE, resetKey: filtersKey });
+  const customPagination = usePagination({ total: customCharges.length, pageSize: PAGE_SIZE });
+  const premiumPagination = usePagination({ total: premiumCharges.length, pageSize: PAGE_SIZE });
+  const historyPagination = usePagination({ total: history.length, pageSize: PAGE_SIZE });
+
   // ---- KPIs ----
   const monthKey = `${currentYear}-${pad(now.getMonth() + 1)}`;
   const monthRevenue = payments
@@ -543,25 +562,22 @@ export default function Payments() {
   };
 
   /** Cobros sueltos (personalizados o Premium), con su registro en efectivo/transferencia */
-  const chargesTable = (type: "custom" | "premium") => (
-    <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Concepto</TableHead>
-            <TableHead>Deportista</TableHead>
-            <TableHead>Monto</TableHead>
-            <TableHead>Estado</TableHead>
-            <TableHead>Referencia</TableHead>
-            <TableHead className="text-right">Acción</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {payments
-            .filter((p) => p.type === type)
-            // Un plan Premium cambiado por otro antes de pagarlo no aporta nada aquí
-            .filter((p) => p.type !== "premium" || p.status !== "voided" || p.paid_at)
-            .map((p) => (
+  const chargesTable = (type: "custom" | "premium", charges: Payment[], pagination: PaginationState) => (
+    <>
+      <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Concepto</TableHead>
+              <TableHead>Deportista</TableHead>
+              <TableHead>Monto</TableHead>
+              <TableHead>Estado</TableHead>
+              <TableHead>Referencia</TableHead>
+              <TableHead className="text-right">Acción</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {pagination.slice(charges).map((p) => (
               <TableRow key={p.id}>
                 <TableCell className="font-medium">{p.concept}</TableCell>
                 <TableCell>{p.player.full_name}</TableCell>
@@ -594,9 +610,11 @@ export default function Payments() {
                 </TableCell>
               </TableRow>
             ))}
-        </TableBody>
-      </Table>
-    </div>
+          </TableBody>
+        </Table>
+      </div>
+      <ListPagination pagination={pagination} label="cobros" />
+    </>
   );
 
   // ---- exportar a Excel ----
@@ -905,7 +923,7 @@ export default function Payments() {
               </TabsList>
 
               {/* ── MEMBRESÍAS ── */}
-              <TabsContent value="memberships">
+              <TabsContent value="memberships" ref={membershipsPagination.listRef} className="scroll-mt-20">
                 <Card className="p-4 sm:p-6">
                   {filtersBar}
                   {filteredPlayers.length === 0 ? (
@@ -927,7 +945,7 @@ export default function Payments() {
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {filteredPlayers.map((player) => {
+                          {membershipsPagination.slice(filteredPlayers).map((player) => {
                             const s = summaryOf(player.id);
                             return (
                               <TableRow key={player.id}>
@@ -995,11 +1013,12 @@ export default function Payments() {
                       </Table>
                     </div>
                   )}
+                  <ListPagination pagination={membershipsPagination} label="deportistas" />
                 </Card>
               </TabsContent>
 
               {/* ── MATRÍCULAS ── */}
-              <TabsContent value="enrollments">
+              <TabsContent value="enrollments" ref={enrollmentsPagination.listRef} className="scroll-mt-20">
                 <Card className="p-4 sm:p-6">
                   <div className="mb-4">
                     <h2 className="font-display font-semibold text-lg">Control de matrículas {currentYear}</h2>
@@ -1017,7 +1036,7 @@ export default function Payments() {
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {filteredPlayers.map((player) => {
+                        {enrollmentsPagination.slice(filteredPlayers).map((player) => {
                           const s = summaryOf(player.id);
                           const lastEnroll = paymentsFor(player.id)
                             .filter((p) => p.type === "enrollment")
@@ -1080,11 +1099,12 @@ export default function Payments() {
                       </TableBody>
                     </Table>
                   </div>
+                  <ListPagination pagination={enrollmentsPagination} label="deportistas" />
                 </Card>
               </TabsContent>
 
               {/* ── PERSONALIZADOS ── */}
-              <TabsContent value="custom">
+              <TabsContent value="custom" ref={customPagination.listRef} className="scroll-mt-20">
                 <Card className="p-4 sm:p-6">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
                     <div>
@@ -1095,12 +1115,12 @@ export default function Payments() {
                       <Plus className="w-4 h-4" />Nuevo
                     </Button>
                   </div>
-                  {chargesTable("custom")}
+                  {chargesTable("custom", customCharges, customPagination)}
                 </Card>
               </TabsContent>
 
               {/* ── PREMIUM ── */}
-              <TabsContent value="premium">
+              <TabsContent value="premium" ref={premiumPagination.listRef} className="scroll-mt-20">
                 <Card className="p-4 sm:p-6">
                   <div className="mb-4">
                     <h2 className="font-display font-semibold text-lg">Contenido Premium</h2>
@@ -1108,12 +1128,12 @@ export default function Payments() {
                       Planes que eligen los deportistas en Contenido. Uno pendiente no cuenta como deuda.
                     </p>
                   </div>
-                  {chargesTable("premium")}
+                  {chargesTable("premium", premiumCharges, premiumPagination)}
                 </Card>
               </TabsContent>
 
               {/* ── HISTORIAL ── */}
-              <TabsContent value="history">
+              <TabsContent value="history" ref={historyPagination.listRef} className="scroll-mt-20">
                 <Card className="p-4 sm:p-6">
                   <div className="flex justify-end mb-4">
                     <Button variant="outline" className="gap-2" disabled={exporting} onClick={exportHistory}>
@@ -1135,34 +1155,33 @@ export default function Payments() {
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {[...payments]
-                          .sort((a, b) => b.created_at.localeCompare(a.created_at))
-                          .map((p) => (
-                            <TableRow key={p.id}>
-                              <TableCell className="font-mono text-xs">{p.reference}</TableCell>
-                              <TableCell className="font-medium">{p.player.full_name}</TableCell>
-                              <TableCell><Badge variant="outline">{typeLabels[p.type]}</Badge></TableCell>
-                              <TableCell className="text-sm">
-                                {p.type === "monthly" && p.period ? periodLabel(p.period) : p.period || "—"}
-                              </TableCell>
-                              <TableCell className="font-semibold">{money(p.amount)}</TableCell>
-                              <TableCell>
-                                <Badge className={statusColors[p.status]}>{p.status_display}</Badge>
-                              </TableCell>
-                              <TableCell className="whitespace-nowrap">
-                                {methodBadge(p.method)}
-                                {p.recorded_by && (
-                                  <p className="text-[10px] text-muted-foreground mt-0.5">Registrado por {p.recorded_by.full_name}</p>
-                                )}
-                              </TableCell>
-                              <TableCell className="text-sm text-muted-foreground whitespace-nowrap">
-                                {p.paid_at ? formatDate(p.paid_at) : "—"}
-                              </TableCell>
-                            </TableRow>
-                          ))}
+                        {historyPagination.slice(history).map((p) => (
+                          <TableRow key={p.id}>
+                            <TableCell className="font-mono text-xs">{p.reference}</TableCell>
+                            <TableCell className="font-medium">{p.player.full_name}</TableCell>
+                            <TableCell><Badge variant="outline">{typeLabels[p.type]}</Badge></TableCell>
+                            <TableCell className="text-sm">
+                              {p.type === "monthly" && p.period ? periodLabel(p.period) : p.period || "—"}
+                            </TableCell>
+                            <TableCell className="font-semibold">{money(p.amount)}</TableCell>
+                            <TableCell>
+                              <Badge className={statusColors[p.status]}>{p.status_display}</Badge>
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap">
+                              {methodBadge(p.method)}
+                              {p.recorded_by && (
+                                <p className="text-[10px] text-muted-foreground mt-0.5">Registrado por {p.recorded_by.full_name}</p>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-sm text-muted-foreground whitespace-nowrap">
+                              {p.paid_at ? formatDate(p.paid_at) : "—"}
+                            </TableCell>
+                          </TableRow>
+                        ))}
                       </TableBody>
                     </Table>
                   </div>
+                  <ListPagination pagination={historyPagination} label="cobros" />
                 </Card>
               </TabsContent>
             </Tabs>

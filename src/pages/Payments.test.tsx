@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import api from "@/lib/api";
@@ -11,6 +12,16 @@ vi.mock("@/components/DashboardLayout", () => ({
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { role: "admin" } }) }));
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }) }));
 vi.mock("@/lib/excelReport", () => ({ downloadExcelReport: vi.fn() }));
+// Un <select> nativo: abrir el de Radix tarda cerca de un minuto en jsdom
+vi.mock("@/components/ui/select", () => ({
+  Select: ({ value, onValueChange, children }: { value: string; onValueChange: (value: string) => void; children: React.ReactNode }) => (
+    <select value={value} onChange={(e) => onValueChange(e.target.value)}>{children}</select>
+  ),
+  SelectTrigger: () => null,
+  SelectValue: () => null,
+  SelectContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  SelectItem: ({ value, children }: { value: string; children: React.ReactNode }) => <option value={value}>{children}</option>,
+}));
 vi.mock("@/lib/api", () => ({ default: { get: vi.fn(), post: vi.fn() } }));
 
 const FEE = 100000;
@@ -52,7 +63,7 @@ describe("Pagos con muchos deportistas", () => {
     total = count;
     cap = pageCap;
     vi.mocked(api.post).mockResolvedValue({ data: { total: count, queued: count, skipped: 0, failed: 0 } });
-    render(<Payments />);
+    render(<Payments />, { wrapper: MemoryRouter });
 
     await waitFor(() => expect(kpi("Deportistas en mora")).toHaveTextContent(`${count} / ${count}`), { timeout: 10000 });
     expect(kpi(`Sin matrícula ${now.getFullYear()}`)).toHaveTextContent(String(count));
@@ -76,7 +87,7 @@ describe("Pagos con muchos deportistas", () => {
     total = 150;
     cap = 100;
     failingPage = 2;
-    render(<Payments />);
+    render(<Payments />, { wrapper: MemoryRouter });
 
     expect(await screen.findByRole("alert")).toHaveTextContent("No se pudieron cargar todos los datos");
     expect(screen.queryByText("Deportistas en mora")).not.toBeInTheDocument();
@@ -96,7 +107,7 @@ describe("Pagos con muchos deportistas", () => {
       if (url === "/payments/") throw new Error("500");
       return withPlayers(url, config);
     });
-    render(<Payments />);
+    render(<Payments />, { wrapper: MemoryRouter });
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Notificar mensualidades" })).not.toBeInTheDocument();
   });
@@ -125,7 +136,7 @@ describe("Aviso de mora por tipo", () => {
           : [...charges].reverse(),
       },
     }));
-    render(<Payments />);
+    render(<Payments />, { wrapper: MemoryRouter });
     await screen.findByText("Deportistas en mora");
   };
 
@@ -172,7 +183,7 @@ describe("Aviso de mora por tipo", () => {
     const monthly = Number(blocks()[0]!.match(/\$([\d.]+)/)![1].replace(/\./g, ""));
     expect(Number(total.replace(/\D/g, ""))).toBe(monthly + 380000);
     // El estado de Membresías sigue siendo solo de mensualidades
-    expect(screen.getAllByText("En mora")).toHaveLength(1);
+    expect(screen.getAllByText("En mora", { ignore: "option" })).toHaveLength(1);
   });
 
   it("un reintento no se cobra dos veces y lo pagado no se debe", async () => {
@@ -222,7 +233,7 @@ describe("Exportar", () => {
     total = 12;
     let finish = () => {};
     vi.mocked(downloadExcelReport).mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
-    render(<Payments />);
+    render(<Payments />, { wrapper: MemoryRouter });
     await screen.findByText("Deportistas en mora");
     fireEvent.change(screen.getByPlaceholderText("Buscar deportista o acudiente..."), { target: { value: "Deportista 12" } });
     fireEvent.click(screen.getByRole("button", { name: "Exportar" }));
@@ -247,10 +258,196 @@ describe("Exportar", () => {
   it("avisa si falla y deja reintentar", async () => {
     total = 1;
     vi.mocked(downloadExcelReport).mockRejectedValue(new Error("sin red"));
-    render(<Payments />);
+    render(<Payments />, { wrapper: MemoryRouter });
     await screen.findByText("Deportistas en mora");
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Exportar" })));
     expect(toast.error).toHaveBeenCalledWith("No se pudo exportar el archivo", expect.anything());
     expect(screen.getByRole("button", { name: "Exportar" })).toBeEnabled();
+  });
+});
+
+describe("Paginación", { timeout: 20000 }, () => {
+  const YEAR = String(now.getFullYear());
+  const TABS = ["Membresías", "Matrículas", "Personalizados", "Premium", "Historial"];
+  type Charge = ReturnType<typeof charge>;
+  /** `n` mayor es más nuevo */
+  const charge = (type: string, n: number, player = 1, status = "pending", paidAt: string | null = null) => ({
+    id: `${type}-${n}`, player: makePlayer(player), type, status, concept: `${type} ${n}`, period: type === "enrollment" ? YEAR : "",
+    amount: 1000, amount_in_cents: 100000, reference: `${type}-${n}`, wompi_id: "", status_display: status,
+    notes: "", months: [], method: "wompi", paid_at: paidAt, recorded_by: null,
+    created_at: new Date(2020, 0, 1, 0, n).toISOString(),
+  });
+  const many = (type: string, count: number) => Array.from({ length: count }, (_, i) => charge(type, i + 1));
+
+  let players: ReturnType<typeof makePlayer>[] = [];
+  let charges: Charge[] = [];
+
+  /** Como el backend: lo más nuevo primero y nunca más de `cap` por respuesta. */
+  const show = async () => {
+    vi.mocked(api.get).mockImplementation(async (url, config) => {
+      const all = url === "/players/" ? players : [...charges].sort((a, b) => b.created_at.localeCompare(a.created_at));
+      const { page, page_size } = config!.params as { page: number; page_size: number };
+      const size = Math.min(page_size, cap);
+      return { data: { results: all.slice((page - 1) * size, page * size), next: page * size < all.length ? "x" : null } };
+    });
+    render(<Payments />, { wrapper: MemoryRouter });
+    await screen.findByText("Deportistas en mora");
+  };
+
+  // Por texto y etiqueta: con tantas filas, buscar por rol es muy lento en jsdom
+  const openTab = (name: string) => fireEvent.mouseDown(screen.getByText(name, { selector: "[role=tab]" }), { button: 0 });
+  const go = (n: number) => fireEvent.click(screen.getByLabelText(`Página ${n}`));
+  const rows = () => [...document.querySelectorAll<HTMLElement>("tbody tr")];
+  const range = () => screen.getByText(/^Mostrando/).textContent;
+  const search = (value: string) =>
+    fireEvent.change(screen.getByPlaceholderText("Buscar deportista o acudiente..."), { target: { value } });
+
+  beforeEach(() => {
+    players = Array.from({ length: 25 }, (_, i) => makePlayer(i + 1));
+    charges = [...many("custom", 25), ...many("premium", 25)];
+  });
+
+  it.each([
+    ["Membresías", "Deportista 1", "Deportista 21", "1–10 de 25 deportistas", "21–25 de 25 deportistas"],
+    ["Matrículas", "Deportista 1", "Deportista 21", "1–10 de 25 deportistas", "21–25 de 25 deportistas"],
+    ["Personalizados", "custom 25", "custom 5", "1–10 de 25 cobros", "21–25 de 25 cobros"],
+    ["Premium", "premium 25", "premium 5", "1–10 de 25 cobros", "21–25 de 25 cobros"],
+  ])("%s se recorre por páginas", async (tab, first, firstOfLast, start, end) => {
+    await show();
+    openTab(tab);
+    expect(rows()).toHaveLength(10);
+    expect(rows()[0]).toHaveTextContent(first);
+    expect(range()).toBe(`Mostrando ${start}`);
+    go(3);
+    expect(rows()).toHaveLength(5);
+    expect(rows()[0]).toHaveTextContent(firstOfLast);
+    expect(range()).toBe(`Mostrando ${end}`);
+  });
+
+  it("Historial llega al cobro más antiguo aunque la API lo entregue en varias respuestas", async () => {
+    cap = 100;
+    players = [makePlayer(1)];
+    charges = many("custom", 230);
+    await show();
+    openTab("Historial");
+    expect(rows()[0]).toHaveTextContent("custom-230");
+    go(23);
+    expect(range()).toBe("Mostrando 221–230 de 230 cobros");
+    expect(rows()[9]).toHaveTextContent("custom-1");
+    expect(vi.mocked(api.get).mock.calls.filter(([url]) => url === "/payments/")).toHaveLength(3);
+  });
+
+  it("no hay controles si todo cabe en una página", async () => {
+    players = players.slice(0, 10);
+    charges = [...many("custom", 5), ...many("premium", 5)];
+    await show();
+    for (const tab of TABS) {
+      openTab(tab);
+      expect(screen.getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
+      expect(rows().length).toBeGreaterThan(0);
+      expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+    }
+  });
+
+  it("cada pestaña recuerda su propia página", async () => {
+    await show();
+    TABS.forEach((tab, i) => { openTab(tab); go((i % 3) + 1); });
+    TABS.forEach((tab, i) => {
+      openTab(tab);
+      expect(screen.getByLabelText(`Página ${(i % 3) + 1}`)).toHaveAttribute("aria-current", "page");
+    });
+  });
+
+  it("la búsqueda encuentra a quien está en otra página y vuelve a la primera, sin mover los cobros", async () => {
+    await show();
+    openTab("Historial");
+    go(2);
+    openTab("Matrículas");
+    go(2);
+    openTab("Membresías");
+    go(3);
+    search("Deportista 1");
+    // 1 y 10–19
+    expect(range()).toBe("Mostrando 1–10 de 11 deportistas");
+    search("Deportista 18");
+    expect(rows()).toHaveLength(1);
+    search("");
+    expect(range()).toBe("Mostrando 1–10 de 25 deportistas");
+    openTab("Matrículas");
+    expect(range()).toBe("Mostrando 1–10 de 25 deportistas");
+    openTab("Historial");
+    expect(range()).toBe("Mostrando 11–20 de 50 cobros");
+  });
+
+  it("los filtros de estado y categoría vuelven a la primera página", async () => {
+    await show();
+    const [category, status] = screen.getAllByRole("combobox");
+    for (const [select, value] of [[status, "mora"], [category, "Sub-14"]] as const) {
+      go(3);
+      expect(range()).toBe("Mostrando 21–25 de 25 deportistas");
+      fireEvent.change(select, { target: { value } });
+      expect(range()).toBe("Mostrando 1–10 de 25 deportistas");
+    }
+  });
+
+  it("tarjetas, avisos y Excel cubren todos los registros desde cualquier página", async () => {
+    await show();
+    const summary = () => [
+      kpi("Saldo en mora"), kpi("Deportistas en mora"), kpi(`Sin matrícula ${YEAR}`), kpi("Ingresos del mes"),
+      screen.getByRole("region", { name: "Deuda en mora" }),
+    ].map((el) => el!.textContent);
+    const before = summary();
+    expect(before[1]).toBe("25 / 25");
+    expect(before[4]).toContain("Personalizados1 deportista · $25.000");
+
+    go(3);
+    expect(summary()).toEqual(before);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Exportar" })));
+    openTab("Historial");
+    go(5);
+    expect(summary()).toEqual(before);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Exportar" })));
+
+    const [[byPlayer], [history]] = vi.mocked(downloadExcelReport).mock.calls;
+    expect(byPlayer.rows.map((row) => row[0])).toEqual(players.map((p) => p.full_name));
+    expect(new Set(history.rows.map((row) => row[0])).size).toBe(50);
+  });
+
+  it("notificar desde una página avisa a todos los filtrados", async () => {
+    vi.mocked(api.post).mockResolvedValue({ data: { total: 25, queued: 25, skipped: 0, failed: 0 } });
+    await show();
+    go(2);
+    fireEvent.click(screen.getByRole("button", { name: "Notificar" }));
+    await act(async () => fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /Enviar/ })));
+    const [, body] = vi.mocked(api.post).mock.calls[0];
+    expect((body as { recipients: unknown[] }).recipients).toHaveLength(25);
+  });
+
+  /** Registra el pago del primer cobro visible; `after` son los cobros que devuelve la recarga */
+  const payFirst = async (after: Charge[]) => {
+    vi.mocked(api.post).mockImplementation(async () => {
+      charges = after;
+      return { data: { ...charge("custom", 1), method: "cash" } };
+    });
+    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Registrar pago" }));
+    await act(async () => fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Marcar como pagado" })));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  };
+
+  it("registrar un pago conserva la página", async () => {
+    await show();
+    openTab("Personalizados");
+    go(2);
+    await payFirst(charges.map((c) => (c.id === "custom-15" ? { ...c, status: "approved", status_display: "Aprobado" } : c)));
+    expect(range()).toBe("Mostrando 11–20 de 25 cobros");
+    expect(rows()[0]).toHaveTextContent("Aprobado");
+  });
+
+  it("si al recargar la lista es más corta, muestra la última página que existe", async () => {
+    await show();
+    openTab("Personalizados");
+    go(3);
+    await payFirst(many("custom", 12));
+    expect(range()).toBe("Mostrando 11–12 de 12 cobros");
   });
 });
