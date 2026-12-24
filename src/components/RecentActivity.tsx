@@ -19,6 +19,8 @@ const TONES: Record<DashboardActivityItem["tone"], string> = {
   critical: "var(--kpi-red)",
 };
 
+const MAX_ITEMS = 8;
+
 interface RecentActivityProps {
   items: DashboardActivityItem[];
   loading?: boolean;
@@ -34,12 +36,12 @@ export function RecentActivity({ items, loading = false }: RecentActivityProps) 
     >
       <h3 className="font-display font-semibold text-foreground mb-4">Actividad Reciente</h3>
       {loading ? (
-        <div className="space-y-4">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <div key={i} className="flex items-start gap-3">
-              <Skeleton className="w-8 h-8 rounded-lg" />
-              <div className="flex-1 space-y-2">
-                <Skeleton className="h-4 w-full" />
+        <div className="space-y-2.5">
+          {Array.from({ length: MAX_ITEMS }).map((_, i) => (
+            <div key={i} className="flex items-center gap-2.5 h-9">
+              <Skeleton className="w-7 h-7 rounded-md" />
+              <div className="flex-1 space-y-1.5">
+                <Skeleton className="h-3.5 w-full" />
                 <Skeleton className="h-3 w-20" />
               </div>
             </div>
@@ -48,31 +50,29 @@ export function RecentActivity({ items, loading = false }: RecentActivityProps) 
       ) : items.length === 0 ? (
         <p className="text-sm text-muted-foreground/80 py-6 text-center">Sin actividad reciente</p>
       ) : (
-        <div className="space-y-3">
-          {items.map((item, i) => {
+        <ul className="space-y-2.5">
+          {items.slice(0, MAX_ITEMS).map((item, i) => {
             const Icon = ICONS[item.kind];
             const color = TONES[item.tone];
             return (
-              <div key={`${item.kind}-${item.at}-${i}`} className="flex items-start gap-3 py-2">
+              <li key={`${item.kind}-${item.at}-${i}`} className="flex items-center gap-2.5">
                 <div
-                  className="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 mt-0.5"
+                  className="w-7 h-7 rounded-md flex items-center justify-center flex-shrink-0"
                   style={{ background: `hsl(${color} / 0.1)` }}
                 >
-                  <Icon className="w-4 h-4" style={{ color: `hsl(${color})` }} />
+                  <Icon className="w-3.5 h-3.5" style={{ color: `hsl(${color})` }} />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm text-foreground break-words">
-                    {item.title}
-                    {item.amount !== null && <span className="text-muted-foreground"> · {formatCop(item.amount)}</span>}
-                  </p>
-                  <p className="text-xs text-muted-foreground mt-0.5">
+                  <p className="text-sm text-foreground truncate" title={item.title}>{item.title}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {item.amount !== null && <span className="font-medium text-foreground">{formatCop(item.amount)} · </span>}
                     {formatDistanceToNow(new Date(item.at), { addSuffix: true, locale: es })}
                   </p>
                 </div>
-              </div>
+              </li>
             );
           })}
-        </div>
+        </ul>
       )}
     </motion.div>
   );
