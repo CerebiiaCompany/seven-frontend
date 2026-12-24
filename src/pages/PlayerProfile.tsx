@@ -2,7 +2,7 @@ import { useLocation, useParams, useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
-import { ArrowLeft, Calendar, MapPin, Award, TrendingUp, Video, Upload, Play, Trash2, History, ClipboardCheck, Ruler, Weight, Shirt } from "lucide-react";
+import { ArrowLeft, Calendar, MapPin, Award, Video, Upload, Play, Trash2, History, ClipboardCheck, Ruler, Weight, Shirt } from "lucide-react";
 import { loadPlayers, fetchPlayer, playerProfilePath, type Player, type PositionEntry } from "./Players";
 import { motion } from "framer-motion";
 import {
@@ -20,6 +20,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor, canViewPsychologicalResults } from "@/lib/exercises";
 import { PsychologicalSummary } from "@/components/PsychologicalTests";
 import { PlayerMethodologyResults } from "@/components/PlayerMethodologyResults";
+import { PlayerObservations } from "@/components/player/PlayerObservations";
 import api from "@/lib/api";
 
 type PlayerVideo = { id: string; name: string; url: string; createdAt: string };
@@ -46,10 +47,6 @@ const playerData = {
   id: 1, name: "Juan Pérez", age: 16, category: "Sub-17", group: "", position: "Delantero",
   rating: 82, status: "active",
   birthdate: "2010-03-15", city: "Bogotá", photo: null as string | null,
-  observations: [
-    { date: "15 Mar", text: "Excelente desempeño en práctica táctica. Mejora notable en la lectura de juego." },
-    { date: "10 Mar", text: "Debe mejorar pie izquierdo. Buen trabajo en definición." },
-  ],
 };
 
 const radarData = [
@@ -374,21 +371,7 @@ const PlayerProfile = () => {
           </motion.div>
         )}
 
-        {/* Observations */}
-        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3 }} className="glass-card p-4 sm:p-5 min-w-0">
-          <div className="flex items-center gap-2 mb-4">
-            <TrendingUp className="w-4 h-4 text-primary" />
-            <h3 className="font-display font-semibold text-foreground">Observaciones del Entrenador</h3>
-          </div>
-          <div className="space-y-3">
-            {player.observations.map((obs, i) => (
-              <div key={i} className="flex gap-3 sm:gap-4 py-3 border-b border-border/50 last:border-0">
-                <span className="text-xs text-muted-foreground font-medium whitespace-nowrap pt-0.5">{obs.date}</span>
-                <p className="text-sm text-foreground min-w-0 break-words">{obs.text}</p>
-              </div>
-            ))}
-          </div>
-        </motion.div>
+        {canSeeMethodologyResults && real?.id && <PlayerObservations key={real.id} playerId={real.id} />}
 
         {/* Position traceability */}
         <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.32 }} className="glass-card p-4 sm:p-5 mt-6 min-w-0">

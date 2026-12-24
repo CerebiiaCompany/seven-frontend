@@ -1,4 +1,4 @@
-import { Banknote, Bell, CalendarCheck, CalendarX, CheckCheck, CreditCard, Loader2, UserCheck, UserX } from "lucide-react";
+import { Banknote, Bell, CalendarCheck, CalendarX, CheckCheck, CreditCard, Loader2, MessageSquareText, UserCheck, UserX } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -37,6 +37,7 @@ export function NotificationItem({ notification: n, onOpen }: {
     : n.kind === "event_assigned" ? CalendarCheck
     : n.kind === "payment_received" ? Banknote
     : n.kind === "payment_due" ? CreditCard
+    : n.kind === "observation_shared" ? MessageSquareText
     : n.kind === "match_call_up" ? (selected ? UserCheck : UserX) : Bell;
   return (
     <button

@@ -4,7 +4,7 @@ import api from "@/lib/api";
 /** Notificación in-app (GET /notifications/). */
 export interface NotificationDto {
   id: string;
-  kind: "match_call_up" | "match_cancelled" | "payment_received" | "payment_due" | "event_assigned";
+  kind: "match_call_up" | "match_cancelled" | "payment_received" | "payment_due" | "event_assigned" | "observation_shared";
   title: string;
   message: string;
   training_session_id: string | null;
