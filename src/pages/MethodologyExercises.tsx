@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Navigate, useNavigate, useParams } from "react-router-dom";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { motion } from "framer-motion";
@@ -8,10 +9,11 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ArrowLeft, ClipboardCheck, Clock, Pencil, Users } from "lucide-react";
+import { ArrowLeft, ClipboardCheck, Clock, Pencil, Search, Users } from "lucide-react";
 import api from "@/lib/api";
 import { apiErrorMessage } from "@/lib/apiError";
 import { EvaluationCategory, fetchEvaluationCategories } from "@/lib/evaluationCategories";
+import { fetchAllPages } from "@/lib/pagination";
 import { toast } from "@/hooks/use-toast";
 import { NoAssignedCategories } from "@/components/NoAssignedCategories";
 import { UserAvatar } from "@/components/UserAvatar";
@@ -25,6 +27,22 @@ interface RosterPlayer {
   full_name: string;
   photo: string | null;
 }
+
+/** Para buscar sin importar tildes ni mayúsculas. */
+const searchable = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
+
+const isInvalidScore = (value: string | undefined) => {
+  if (!value) return false;
+  const score = Number(value);
+  return !Number.isInteger(score) || score < 1 || score > 10;
+};
+
+const LoadError = ({ message, onRetry }: { message: string; onRetry: () => void }) => (
+  <div role="alert" className="flex flex-col items-center gap-3 py-6 text-center">
+    <p className="text-sm text-muted-foreground">{message}</p>
+    <Button size="sm" variant="outline" onClick={onRetry}>Reintentar</Button>
+  </div>
+);
 
 const MethodologyExercises = () => {
   const { category } = useParams<{ category: string }>();
@@ -63,25 +81,34 @@ const MethodologyExercises = () => {
   const [exercisesLoading, setExercisesLoading] = useState(false);
   const [roster, setRoster] = useState<RosterPlayer[]>([]);
   const [rosterLoading, setRosterLoading] = useState(false);
+  const [screenError, setScreenError] = useState(false);
+  // Solo cuenta la última carga: una respuesta tardía de otra categoría se descarta.
+  const screenRequest = useRef(0);
 
   const loadScreen = useCallback(async () => {
     if (!selectedCategory) return;
+    const request = ++screenRequest.current;
+    const isCurrent = () => request === screenRequest.current;
+    setScreenError(false);
     setExercisesLoading(true);
     setRosterLoading(true);
     try {
-      const [exercisesRes, rosterRes] = await Promise.all([
+      const [exercisesRes, players] = await Promise.all([
         api.get<ApiExercise[]>("/exercises/", { params: { category } }),
-        api.get<{ results: RosterPlayer[] }>("/players/", {
-          params: { status: "confirmed", category: selectedCategory.name, group: groupId || undefined },
+        fetchAllPages<RosterPlayer>("/players/", {
+          status: "confirmed", category: selectedCategory.name, ...(groupId && { group: groupId }),
         }),
       ]);
+      if (!isCurrent()) return;
       setExercises(exercisesRes.data);
-      setRoster(rosterRes.data.results);
+      setRoster(players.sort((a, b) => a.full_name.localeCompare(b.full_name, "es")));
     } catch {
-      toast({ title: "No se pudo cargar la pantalla", variant: "destructive" });
+      if (isCurrent()) setScreenError(true);
     } finally {
-      setExercisesLoading(false);
-      setRosterLoading(false);
+      if (isCurrent()) {
+        setExercisesLoading(false);
+        setRosterLoading(false);
+      }
     }
   }, [category, selectedCategory, groupId]);
 
@@ -105,9 +132,22 @@ const MethodologyExercises = () => {
   const [stats, setStats] = useState<Record<string, { t_score: number; percentage: number }>>({});
   const [norms, setNorms] = useState<{ mean: number; sd: number; count: number } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [scoresError, setScoresError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const scoresRequest = useRef(0);
+
+  const query = searchable(search);
+  const visiblePlayers = roster.filter((p) => searchable(p.full_name).includes(query));
+  // Sobre toda la lista: la búsqueda no puede ocultar una nota por corregir.
+  const invalidPlayers = roster.filter((p) => isInvalidScore(scores[p.id]));
+  const ratedCount = roster.filter((p) => scores[p.id]).length;
 
   const openRating = async (exercise: ApiExercise) => {
+    const request = ++scoresRequest.current;
+    const isCurrent = () => request === scoresRequest.current;
     setRating(exercise);
+    setSearch("");
+    setScoresError(null);
     setScores({});
     setStats({});
     setNorms(null);
@@ -119,6 +159,7 @@ const MethodologyExercises = () => {
       }>(`/exercises/${exercise.id}/scores/`, {
         params: { category_id: categoryId, group_id: groupId || undefined },
       });
+      if (!isCurrent()) return;
       const prefilled: Record<string, string> = {};
       const prefilledStats: Record<string, { t_score: number; percentage: number }> = {};
       Object.entries(data.players).forEach(([playerId, entry]) => {
@@ -131,17 +172,29 @@ const MethodologyExercises = () => {
       setStats(prefilledStats);
       setNorms(data.norms);
     } catch (error) {
-      toast({ title: apiErrorMessage(error, "No se pudieron cargar las calificaciones existentes"), variant: "destructive" });
+      if (isCurrent()) setScoresError(apiErrorMessage(error, "No se pudieron cargar las calificaciones existentes"));
     } finally {
-      setScoresLoading(false);
+      if (isCurrent()) setScoresLoading(false);
     }
+  };
+
+  const showPlayer = (player: RosterPlayer) => {
+    // La fila debe existir antes de enfocarla.
+    if (!visiblePlayers.includes(player)) flushSync(() => setSearch(""));
+    document.getElementById(`score-${player.id}`)?.focus();
   };
 
   const saveRatings = async () => {
     if (!rating) return;
-    const entries = Object.entries(scores)
-      .filter(([, value]) => value !== "")
-      .map(([playerId, value]) => ({ player_id: playerId, score: Number(value) }));
+    if (invalidPlayers.length > 0) {
+      showPlayer(invalidPlayers[0]);
+      return;
+    }
+    // Desde la lista completa, no desde las filas visibles. Tampoco van notas de
+    // quien ya no está en ella: el servidor rechazaría el guardado entero.
+    const entries = roster
+      .filter((p) => scores[p.id])
+      .map((p) => ({ player_id: p.id, score: Number(scores[p.id]) }));
     if (entries.length === 0) {
       toast({ title: "Ingresa al menos una calificación", variant: "destructive" });
       return;
@@ -154,7 +207,7 @@ const MethodologyExercises = () => {
         entries,
       });
       toast({ title: "Calificaciones guardadas" });
-      setRating(null);
+      setRating((current) => (current === rating ? null : current));
     } catch (error) {
       toast({ title: apiErrorMessage(error, "No se pudieron guardar las calificaciones"), variant: "destructive" });
     } finally {
@@ -163,6 +216,7 @@ const MethodologyExercises = () => {
   };
 
   const changeSelection = () => {
+    screenRequest.current++;
     setConfirmed(false);
     setExercises([]);
     setRoster([]);
@@ -305,7 +359,9 @@ const MethodologyExercises = () => {
           </div>
         </div>
 
-        {category === PSYCHOLOGICAL_CATEGORY ? (
+        {screenError ? (
+          <LoadError message="No se pudieron cargar los ejercicios y deportistas." onRetry={loadScreen} />
+        ) : category === PSYCHOLOGICAL_CATEGORY ? (
           <PsychologicalTestPanel
             roster={roster}
             rosterLoading={rosterLoading}
@@ -347,15 +403,17 @@ const MethodologyExercises = () => {
       </div>
 
       <Dialog open={!!rating} onOpenChange={(open) => !open && setRating(null)}>
-        <DialogContent className="sm:max-w-md max-h-[85vh] overflow-y-auto">
+        <DialogContent className="flex flex-col sm:max-w-md max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Calificar: {rating?.name}</DialogTitle>
             <DialogDescription>
               {selectedCategory?.name}{selectedGroup ? ` ${selectedGroup.name}` : ""} — ya tienen nota se muestra precargada con su T-score.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-2 pt-1">
-            {rosterLoading || scoresLoading ? (
+          <div className="flex min-h-0 flex-col gap-2 pt-1">
+            {scoresError && rating ? (
+              <LoadError message={scoresError} onRetry={() => openRating(rating)} />
+            ) : rosterLoading || scoresLoading ? (
               <p className="text-sm text-muted-foreground py-4 text-center">Cargando jugadores...</p>
             ) : roster.length === 0 ? (
               <p className="text-sm text-muted-foreground py-4 text-center">No hay deportistas confirmados en esa categoría/grupo.</p>
@@ -370,42 +428,72 @@ const MethodologyExercises = () => {
                     El T-score aparece cuando la categoría tenga al menos 2 calificaciones en este ejercicio.
                   </p>
                 )}
-                {roster.map((p) => {
-                  const stat = stats[p.id];
-                  return (
-                    <div key={p.id} className="flex items-center justify-between gap-3 p-2.5 rounded-lg border">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <UserAvatar
-                          photoUrl={p.photo}
-                          name={p.full_name}
-                          className="w-8 h-8 rounded-full text-xs text-primary-foreground flex-shrink-0"
-                          style={{ background: "hsl(var(--primary))" }}
-                        />
-                        <div className="min-w-0">
-                          <p className="text-sm truncate">{p.full_name}</p>
-                          {stat && (
-                            <p className="text-[10px] text-muted-foreground">
-                              T-score {stat.t_score} · {stat.percentage}%
-                            </p>
-                          )}
+                <div className="relative">
+                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    className="pl-9"
+                    placeholder="Buscar deportista..."
+                    aria-label="Buscar deportista"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </div>
+                <p className="text-[11px] text-muted-foreground px-0.5">
+                  {query && `${visiblePlayers.length} de `}{roster.length} {roster.length === 1 ? "deportista" : "deportistas"} · {ratedCount} con nota
+                </p>
+                <div className="min-h-0 space-y-2 overflow-y-auto p-0.5 [@media(max-height:32rem)]:min-h-40">
+                  {visiblePlayers.length === 0 && (
+                    <p className="text-sm text-muted-foreground py-4 text-center">Ningún deportista coincide con la búsqueda.</p>
+                  )}
+                  {visiblePlayers.map((p) => {
+                    const stat = stats[p.id];
+                    return (
+                      <div key={p.id} className="flex items-center justify-between gap-3 p-2.5 rounded-lg border">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <UserAvatar
+                            photoUrl={p.photo}
+                            name={p.full_name}
+                            className="w-8 h-8 rounded-full text-xs text-primary-foreground flex-shrink-0"
+                            style={{ background: "hsl(var(--primary))" }}
+                          />
+                          <div className="min-w-0">
+                            <p className="text-sm truncate">{p.full_name}</p>
+                            {stat && (
+                              <p className="text-[10px] text-muted-foreground">
+                                T-score {stat.t_score} · {stat.percentage}%
+                              </p>
+                            )}
+                          </div>
                         </div>
+                        <Input
+                          id={`score-${p.id}`}
+                          aria-label={`Nota de ${p.full_name}`}
+                          aria-invalid={isInvalidScore(scores[p.id])}
+                          type="number"
+                          min={1}
+                          max={10}
+                          className="w-16 text-center flex-shrink-0 aria-[invalid=true]:border-destructive"
+                          placeholder="1-10"
+                          value={scores[p.id] ?? ""}
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            setScores((s) => ({ ...s, [p.id]: value }));
+                            setStats((s) => { const next = { ...s }; delete next[p.id]; return next; });
+                          }}
+                        />
                       </div>
-                      <Input
-                        type="number"
-                        min={1}
-                        max={10}
-                        className="w-16 text-center flex-shrink-0"
-                        placeholder="1-10"
-                        value={scores[p.id] ?? ""}
-                        onChange={(e) => {
-                          const value = e.target.value;
-                          setScores((s) => ({ ...s, [p.id]: value }));
-                          setStats((s) => { const next = { ...s }; delete next[p.id]; return next; });
-                        }}
-                      />
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
+                {invalidPlayers.length > 0 && (
+                  <p role="alert" className="text-xs text-destructive">
+                    La nota debe ser un número entero de 1 a 10. Revisa a{" "}
+                    <button type="button" className="font-semibold underline" onClick={() => showPlayer(invalidPlayers[0])}>
+                      {invalidPlayers[0].full_name}
+                    </button>
+                    {invalidPlayers.length > 1 && ` y ${invalidPlayers.length - 1} más`}.
+                  </p>
+                )}
                 <Button className="w-full gap-2 mt-2" disabled={saving} onClick={saveRatings}>
                   {saving ? "Guardando..." : "Guardar calificaciones"}
                 </Button>
