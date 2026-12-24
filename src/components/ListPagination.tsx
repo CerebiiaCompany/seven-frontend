@@ -53,12 +53,12 @@ export function ListPagination({ pagination, label, className }: ListPaginationP
         Mostrando {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} de {total} {label}
       </p>
       <Pagination aria-label={`Paginación de ${label}`} className="mx-0 w-auto">
-        <PaginationContent className="flex-wrap justify-center">
+        <PaginationContent className="flex-wrap justify-center gap-0 sm:gap-1">
           {step(page - 1, "Anterior", <ChevronLeft className="h-4 w-4" />)}
           {pageSlots(page, pages).map((slot, i) => (
             <PaginationItem key={slot ?? `gap-${i}`}>
               {slot === null ? (
-                <PaginationEllipsis className="w-8" />
+                <PaginationEllipsis className="w-5 sm:w-8" />
               ) : (
                 <Button
                   type="button"
