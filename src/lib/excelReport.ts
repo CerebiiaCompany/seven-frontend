@@ -9,8 +9,8 @@ const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
 
 export interface ReportColumn {
   header: string;
-  /** `date` recibe AAAA-MM-DD; `status` es texto con color */
-  type?: "text" | "money" | "number" | "date" | "status";
+  /** `date` recibe AAAA-MM-DD; `status` es texto con color; `percent` recibe 0–100 (o un texto si no hay dato) */
+  type?: "text" | "money" | "number" | "percent" | "date" | "status";
   /** Suma la columna al final, solo de las filas visibles al filtrar en Excel */
   total?: boolean;
 }
@@ -55,7 +55,7 @@ export const reportFileName = (prefix: string, now: Date) =>
   `${prefix}-seven-soccer-${bogota(now, { year: "numeric", month: "2-digit", day: "2-digit" }, "en-CA")}.xlsx`;
 
 const shownText = (value: string | number, type: ReportColumn["type"]) =>
-  type === "money" ? `$${Number(value).toLocaleString("es-CO")}` : String(value);
+  type === "money" ? `$${Number(value).toLocaleString("es-CO")}` : type === "percent" ? `${value}%` : String(value);
 
 const dataCell = (value: string | number, type: ReportColumn["type"], odd: boolean): CellObject => {
   const style = {
@@ -69,6 +69,9 @@ const dataCell = (value: string | number, type: ReportColumn["type"], odd: boole
       format: type === "money" ? MONEY_FORMAT : "0",
     };
   }
+  if (type === "percent" && typeof value === "number") {
+    return { ...style, type: Number, value: value / 100, format: "0%", align: "center" };
+  }
   if (type === "date" && value) {
     return { ...style, type: Date, value: new Date(`${value}T00:00:00Z`), format: "dd/mm/yyyy", align: "center" };
   }
@@ -76,7 +79,7 @@ const dataCell = (value: string | number, type: ReportColumn["type"], odd: boole
   const text: CellObject = { ...style, type: String, value: String(value), format: "@", wrap: true };
   return type === "status"
     ? { ...text, align: "center", fontWeight: "bold", ...STATUS_STYLE[String(value).toLowerCase()] }
-    : { ...text, align: "left", indent: 1 };
+    : { ...text, ...(type === "percent" ? { align: "center" as const } : { align: "left" as const, indent: 1 }) };
 };
 
 /** Genera el .xlsx con la imagen del club ya cargada. */

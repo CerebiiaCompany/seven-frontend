@@ -59,6 +59,13 @@ describe("reporte en Excel", () => {
     expect(cells.get("A6")).toEqual({ value: name, formula: undefined });
   });
 
+  it("guarda los porcentajes como números y deja el texto cuando no hay dato", async () => {
+    const { value } = await open(report({
+      columns: [{ header: "Deportista" }, { header: "%", type: "percent" }], rows: [["Ana", 75], ["Beto", "Sin registros"]],
+    }));
+    expect(["B6", "B7"].map(value)).toEqual([0.75, "Sin registros"]);
+  });
+
   it("suma al final solo las columnas marcadas y respeta el filtro de Excel", async () => {
     const { cells } = await open(report());
     expect(cells.get("A9")?.value).toBe("Total");
