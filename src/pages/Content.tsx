@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import type { AxiosProgressEvent } from "axios";
 import api from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { apiErrorMessage } from "@/lib/apiError";
 import { DashboardLayout } from "@/components/DashboardLayout";
+import { ListPagination } from "@/components/ListPagination";
 import { PremiumDialog, PremiumSummary, type PremiumStatus } from "@/components/PremiumDialog";
 import { UploadProgress } from "@/components/UploadProgress";
 import { VideoThumbnail } from "@/components/VideoThumbnail";
@@ -36,6 +38,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Video, Play, Lock, Search, Upload, Trash2, Loader2, Clock, AlertCircle } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
+import { usePagination } from "@/hooks/use-pagination";
 import { cn } from "@/lib/utils";
 
 // ---------------------------------------------------------------------------
@@ -116,6 +119,9 @@ const PROCESSING_POLL_MS = 10_000;
 // La URL de un premium caduca a las horas: una pestaña que lleva rato abierta
 // recarga la lista al volver a ella.
 const ASSETS_MAX_AGE_MS = 60 * 60 * 1000;
+
+/** Múltiplo de 1, 2, 3 y 4 columnas: las páginas completas no dejan huecos en la cuadrícula. */
+const PAGE_SIZE = 12;
 
 const GRID_CLASS = "grid grid-cols-1 gap-x-5 gap-y-8 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4";
 
@@ -200,6 +206,7 @@ function VideoCard({ item, locked, onOpen, onDelete }: VideoCardProps) {
 
 export default function Content() {
   const { user } = useAuth();
+  const navigate = useNavigate();
   // El jugador solo consulta (el backend aplica la misma regla).
   const canManage = user?.role === "admin" || user?.role === "aux_admin";
 
@@ -210,6 +217,8 @@ export default function Content() {
   const [search, setSearch] = useState("");
   const [activeCategory, setActiveCategory] = useState(ALL_CATEGORIES);
   const [activeTab, setActiveTab] = useState("all");
+  /** Videos subidos en esta visita: cada uno devuelve la lista a la primera página. */
+  const [uploadCount, setUploadCount] = useState(0);
 
   const isPlayer = user?.role === "player";
   /** Plan Premium del jugador; `null` si no ha cargado. */
@@ -280,9 +289,13 @@ export default function Content() {
     loadPremium();
     // La pasarela vuelve a /content?id=<transacción>. El backend la consulta (no
     // se confía en la URL) y, si está aprobada, activa el plan.
-    const transactionId = new URLSearchParams(window.location.search).get("id");
+    const params = new URLSearchParams(window.location.search);
+    const transactionId = params.get("id");
     if (transactionId) {
-      window.history.replaceState(null, "", window.location.pathname);
+      // Con el router y no con `history`: si él conserva el `id`, cambiar de
+      // página lo devolvería a la URL y al recargar se verificaría otra vez.
+      params.delete("id");
+      navigate({ search: params.toString() }, { replace: true });
       setPaymentReturn("verifying");
       api.post<{ status: string }>("/payments/me/verify/", { transaction_id: transactionId })
         .then(({ data }) => {
@@ -314,7 +327,7 @@ export default function Content() {
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
     };
-  }, [isPlayer, loadPremium]);
+  }, [isPlayer, loadPremium, navigate]);
 
   const processing = premium?.charge?.processing ?? false;
   useEffect(() => {
@@ -339,12 +352,22 @@ export default function Content() {
       item.title.toLowerCase().includes(search.toLowerCase()) ||
       item.description.toLowerCase().includes(search.toLowerCase());
     const matchesCategory = activeCategory === ALL_CATEGORIES || CATEGORY_LABEL[item.category] === activeCategory;
-    const matchesTab =
-      activeTab === "all" ||
-      (activeTab === "premium" && item.premium) ||
-      (activeTab === "free" && !item.premium);
-    return matchesSearch && matchesCategory && matchesTab;
+    return matchesSearch && matchesCategory;
   });
+  const free = filtered.filter((item) => !item.premium);
+  const paid = filtered.filter((item) => item.premium);
+
+  // La API entrega todos los videos: se filtra sobre el total y se pagina aquí.
+  // Cada pestaña recuerda su página.
+  const resetKey = JSON.stringify([search, activeCategory, uploadCount]);
+  const paginate = (total: number, param: string) => ({
+    total: loading ? undefined : total, pageSize: PAGE_SIZE, param, resetKey,
+  });
+  const allPages = usePagination(paginate(filtered.length, "todos"));
+  const freePages = usePagination(paginate(free.length, "gratis"));
+  const paidPages = usePagination(paginate(paid.length, "premium"));
+  const [items, pagination] =
+    activeTab === "free" ? [free, freePages] : activeTab === "premium" ? [paid, paidPages] : [filtered, allPages];
 
   const totalViews = assets.reduce((sum, a) => sum + a.views, 0);
   const premiumCount = assets.filter((a) => a.premium).length;
@@ -387,6 +410,9 @@ export default function Content() {
       toast({ title: "Video subido correctamente" });
       setUploadOpen(false);
       resetForm();
+      // Los más recientes van primero: sin filtros y en la página 1, se ve el nuevo.
+      clearFilters();
+      setUploadCount((count) => count + 1);
       loadAssets();
     } catch (error) {
       if (controller.signal.aborted) {
@@ -530,18 +556,21 @@ export default function Content() {
               </div>
             ))}
           </div>
-        ) : filtered.length > 0 ? (
-          <ul className={GRID_CLASS}>
-            {filtered.map((item) => (
-              <VideoCard
-                key={item.id}
-                item={item}
-                locked={isLocked(item)}
-                onOpen={() => (isLocked(item) ? showPlans(item) : setPlayingItem(item))}
-                onDelete={canManage ? () => setDeletingItem(item) : undefined}
-              />
-            ))}
-          </ul>
+        ) : items.length > 0 ? (
+          <div ref={pagination.listRef} className="scroll-mt-20 lg:scroll-mt-6">
+            <ul className={GRID_CLASS}>
+              {pagination.slice(items).map((item) => (
+                <VideoCard
+                  key={item.id}
+                  item={item}
+                  locked={isLocked(item)}
+                  onOpen={() => (isLocked(item) ? showPlans(item) : setPlayingItem(item))}
+                  onDelete={canManage ? () => setDeletingItem(item) : undefined}
+                />
+              ))}
+            </ul>
+            <ListPagination pagination={pagination} label="videos" className="mt-8" />
+          </div>
         ) : (
           <div className="flex flex-col items-center gap-4 rounded-lg border border-dashed border-border px-4 py-14 text-center">
             <Video className="h-9 w-9 text-muted-foreground" strokeWidth={1.5} />
