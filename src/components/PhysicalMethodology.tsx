@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Button } from "@/components/ui/button";
@@ -44,6 +44,9 @@ interface PhysicalTestMetricData {
   weight: number;
   higher_is_better: boolean;
   value: number | null;
+  /** Día del resultado y si es de hoy, según el servidor (hora de Bogotá). */
+  recorded_on?: string | null;
+  recorded_today?: boolean;
   t_score: number | null;
   percentage: number | null;
   /** false: no entra en el puntaje mientras el deportista no tenga puntaje en ella. */
@@ -111,16 +114,19 @@ const LevelBadge = ({ level, className = "" }: { level: PhysicalLevel; className
   <Badge className={`border-0 hover:bg-transparent ${LEVEL_BADGE[level]} ${className}`}>{LEVEL_LABEL[level]}</Badge>
 );
 
-/** Puntaje y nivel de un pilar, o "Sin puntaje" si aún no cuenta para el deportista. */
-const PillarScore = ({ group }: { group: PhysicalTestGroupData }) => (
-  <span
-    className={`text-[11px] font-semibold px-2 py-0.5 rounded-full flex-shrink-0 ${
-      group.counted === false ? "text-muted-foreground bg-muted" : LEVEL_BADGE[group.level]
-    }`}
-  >
-    {group.counted === false ? "Sin puntaje" : `${group.score}% · ${LEVEL_LABEL[group.level]}`}
-  </span>
-);
+/** Puntaje y nivel de un pilar, o "Sin puntaje" si aún no cuenta para el deportista o está sin llenar. */
+const PillarScore = ({ group, blank = false }: { group: PhysicalTestGroupData; blank?: boolean }) => {
+  const hidden = blank || group.counted === false;
+  return (
+    <span
+      className={`text-[11px] font-semibold px-2 py-0.5 rounded-full flex-shrink-0 ${
+        hidden ? "text-muted-foreground bg-muted" : LEVEL_BADGE[group.level]
+      }`}
+    >
+      {hidden ? "Sin puntaje" : `${group.score}% · ${LEVEL_LABEL[group.level]}`}
+    </span>
+  );
+};
 
 const playerLabel = (p: PlayerOption) => (p.category ? `${p.full_name} · ${p.category.name}` : p.full_name);
 
@@ -186,6 +192,24 @@ const fetchConfirmedPlayers = async (): Promise<PlayerOption[]> => {
 // Pestaña "Evaluar"
 // ---------------------------------------------------------------------------
 
+/**
+ * Con qué abre un campo: solo con lo registrado hoy, para que otro día la
+ * prueba se aplique desde cero. Un backend sin `recorded_today` no permite
+ * saberlo y se muestra el valor, como antes.
+ */
+const initialValue = (m: PhysicalTestMetricData): string =>
+  m.value !== null && m.recorded_today !== false ? String(m.value) : "";
+
+const initialValues = (evaluation: PhysicalTestEvaluation): Record<string, string> =>
+  Object.fromEntries(evaluation.groups.flatMap((g) => g.metrics.map((m) => [m.exercise_id, initialValue(m)])));
+
+const toNumber = (raw: string) => (raw === "" || Number.isNaN(Number(raw)) ? null : Number(raw));
+
+/** ¿Se escribió o se borró algo en el campo desde que se cargó? */
+const isEdited = (m: PhysicalTestMetricData, raw: string) => toNumber(raw) !== toNumber(initialValue(m));
+
+const REFRESH_MS = 10 * 60 * 1000;
+
 const EvaluarTab = ({
   categories, players, playersLoading, categoryId, onCategoryChange, groupId, onGroupChange, playerId,
   onPlayerChange, onSaved,
@@ -233,33 +257,83 @@ const EvaluarTab = ({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const applyEvaluation = (data: PhysicalTestEvaluation) => {
-    setEvaluation(data);
-    const next: Record<string, string> = {};
-    data.groups.forEach((g) => g.metrics.forEach((m) => { next[m.exercise_id] = m.value !== null ? String(m.value) : ""; }));
-    setValues(next);
-  };
+  // Deportista en pantalla: una respuesta que llega tarde no se aplica a otro.
+  const playerRef = useRef(playerId);
+  playerRef.current = playerId;
+  const evaluationRef = useRef(evaluation);
+  evaluationRef.current = evaluation;
+  const savingRef = useRef(false);
+
+  const fetchEvaluation = useCallback(async (id: string) => {
+    const params = { methodology: METHODOLOGY };
+    const [evalRes, normsRes] = await Promise.all([
+      api.get<PhysicalTestEvaluation>(`/physical-tests/${id}/`, { params }),
+      api.get<{ samples: Record<string, number[]> }>(`/physical-tests/${id}/norms/`, { params }),
+    ]);
+    return { evaluation: evalRes.data, samples: normsRes.data.samples };
+  }, []);
 
   useEffect(() => {
-    if (!playerId) { setEvaluation(null); return; }
+    setEvaluation(null);
+    setValues({});
+    if (!playerId) return;
     let cancelled = false;
     setLoading(true);
-    Promise.all([
-      api.get<PhysicalTestEvaluation>(`/physical-tests/${playerId}/`, { params: { methodology: METHODOLOGY } }),
-      api.get<{ samples: Record<string, number[]> }>(`/physical-tests/${playerId}/norms/`, { params: { methodology: METHODOLOGY } }),
-    ])
-      .then(([evalRes, normsRes]) => {
+    fetchEvaluation(playerId)
+      .then((data) => {
         if (cancelled) return;
-        applyEvaluation(evalRes.data);
-        setSamples(normsRes.data.samples);
+        setEvaluation(data.evaluation);
+        setValues(initialValues(data.evaluation));
+        setSamples(data.samples);
       })
       .catch((error) => { if (!cancelled) toast({ title: apiErrorMessage(error, "No se pudo cargar la evaluación"), variant: "destructive" }); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [playerId]);
+  }, [playerId, fetchEvaluation]);
+
+  // Una página que queda abierta puede pasar de un día a otro: al volver a ella
+  // (y cada cierto tiempo) se pregunta al servidor. Los campos sin tocar toman
+  // el estado nuevo, vacío si ya es otro día; lo que se esté escribiendo queda.
+  useEffect(() => {
+    if (!playerId) return;
+    let cancelled = false;
+    const refresh = async () => {
+      const before = evaluationRef.current;
+      if (document.visibilityState !== "visible" || !before || savingRef.current) return;
+      try {
+        const data = await fetchEvaluation(playerId);
+        // Si entretanto se guardó o se cambió de deportista, esto ya es viejo.
+        if (cancelled || savingRef.current || evaluationRef.current !== before) return;
+        const old = new Map(before.groups.flatMap((g) => g.metrics.map((m) => [m.exercise_id, m] as const)));
+        setEvaluation(data.evaluation);
+        setSamples(data.samples);
+        setValues((current) => {
+          const next = initialValues(data.evaluation);
+          Object.keys(next).forEach((id) => {
+            const m = old.get(id);
+            if (m && isEdited(m, current[id] ?? "")) next[id] = current[id] ?? "";
+          });
+          return next;
+        });
+      } catch {
+        // se reintenta al volver a la página; lo escrito no se pierde
+      }
+    };
+    const timer = window.setInterval(refresh, REFRESH_MS);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [playerId, fetchEvaluation]);
 
   // Valores mostrados: los del servidor si el campo no cambió; si cambió, la
-  // vista previa en vivo con la misma fórmula (lib/physicalScore.ts).
+  // vista previa en vivo con la misma fórmula (lib/physicalScore.ts). Una prueba
+  // en blanco con resultado de otro día no se muestra, pero sí cuenta en el
+  // puntaje: al guardar se conserva y el servidor la incluye.
   const view = useMemo(() => {
     if (!evaluation) return null;
     let anyDirty = false;
@@ -267,8 +341,8 @@ const EvaluarTab = ({
       let groupDirty = false;
       const metrics = g.metrics.map((m) => {
         const raw = values[m.exercise_id] ?? "";
-        const num = raw === "" || Number.isNaN(Number(raw)) ? null : Number(raw);
-        if (num === m.value) return { ...m };
+        if (!isEdited(m, raw)) return { ...m };
+        const num = toNumber(raw);
         groupDirty = true;
         const live = num === null ? null : physicalTScore(num, [...(samples[m.exercise_id] ?? []), num], m.higher_is_better);
         return { ...m, t_score: live?.t_score ?? null, percentage: live?.percentage ?? null };
@@ -288,22 +362,41 @@ const EvaluarTab = ({
     };
   }, [evaluation, values, samples]);
 
+  const metrics = evaluation?.groups.flatMap((g) => g.metrics) ?? [];
+  const isBlank = (m: PhysicalTestMetricData) => !values[m.exercise_id];
+  const formBlank = metrics.every(isBlank);
+  const keepsOlder = !formBlank && metrics.some((m) => m.recorded_today === false && m.value !== null && isBlank(m));
+  // Solo mientras no haya nada de hoy: después ya no sería la última.
+  const lastEvaluation = metrics.some((m) => m.recorded_today)
+    ? null
+    : metrics.reduce<string | null>((last, m) => (m.recorded_on && (!last || m.recorded_on > last) ? m.recorded_on : last), null);
+
   const saveEvaluation = async () => {
     if (!playerId || !evaluation) return;
+    // Solo lo que cambió: así un campo vacío no borra el resultado de otro día
+    // ni se vuelve a registrar como de hoy un valor que quedó en pantalla.
+    const entries = metrics
+      .filter((m) => isEdited(m, values[m.exercise_id] ?? ""))
+      .map((m) => ({ exercise_id: m.exercise_id, value: toNumber(values[m.exercise_id] ?? "") }));
+    if (entries.length === 0) {
+      toast({ title: formBlank ? "Escribe al menos un resultado" : "No hay cambios por guardar" });
+      return;
+    }
     setSaving(true);
+    savingRef.current = true;
     try {
-      const entries = evaluation.groups.flatMap((g) => g.metrics.map((m) => ({
-        exercise_id: m.exercise_id,
-        value: values[m.exercise_id] ? Number(values[m.exercise_id]) : null,
-      })));
       const { data } = await api.put<PhysicalTestEvaluation>(`/physical-tests/${playerId}/`, { methodology: METHODOLOGY, entries });
-      applyEvaluation(data);
+      if (playerRef.current === playerId) {
+        setEvaluation(data);
+        setValues(initialValues(data));
+      }
       loadCompletion();
       onSaved();
       toast({ title: "Evaluación guardada" });
     } catch (error) {
       toast({ title: apiErrorMessage(error, "No se pudo guardar la evaluación"), variant: "destructive" });
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -367,7 +460,9 @@ const EvaluarTab = ({
           {playersLoading ? "Cargando deportistas..." : "No hay deportistas confirmados en esta categoría/grupo."}
         </div>
       ) : loading || !view ? (
-        <div className="glass-card p-8 text-center text-sm text-muted-foreground">Cargando evaluación...</div>
+        <div className="glass-card p-8 text-center text-sm text-muted-foreground">
+          {loading ? "Cargando evaluación..." : "No se pudo cargar la evaluación."}
+        </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <div className="lg:col-span-2 space-y-4">
@@ -381,11 +476,13 @@ const EvaluarTab = ({
                       <h3 className="font-display font-semibold text-foreground">{g.name}</h3>
                       <span className="text-[11px] text-muted-foreground">Ponderación {g.weight}%</span>
                     </div>
-                    <PillarScore group={g} />
+                    <PillarScore group={g} blank={g.metrics.every(isBlank)} />
                   </div>
                   <div className="space-y-2">
                     {g.metrics.map((m) => {
                       const raw = values[m.exercise_id] ?? "";
+                      const tScore = raw ? m.t_score : null;
+                      const percentage = raw ? m.percentage : null;
                       return (
                         <div key={m.exercise_id} className="grid grid-cols-[1fr_110px_70px] sm:grid-cols-[1fr_130px_80px_80px] items-center gap-2">
                           <div className="min-w-0">
@@ -414,13 +511,13 @@ const EvaluarTab = ({
                             )}
                           </div>
                           <span className="text-xs text-muted-foreground text-right">
-                            {m.t_score !== null ? `T ${m.t_score}` : "T —"}
+                            {tScore !== null ? `T ${tScore}` : "T —"}
                             <span className="sm:hidden block font-semibold text-foreground">
-                              {m.percentage !== null ? `${m.percentage}%` : "—"}
+                              {percentage !== null ? `${percentage}%` : "—"}
                             </span>
                           </span>
                           <span className="hidden sm:block text-xs font-semibold text-foreground text-right">
-                            {m.percentage !== null ? `${m.percentage}%` : "—"}
+                            {percentage !== null ? `${percentage}%` : "—"}
                           </span>
                         </div>
                       );
@@ -440,12 +537,30 @@ const EvaluarTab = ({
 
           <div className="glass-card p-4 space-y-3 h-fit lg:sticky lg:top-5">
             <p className="text-xs text-muted-foreground">Resultado general</p>
-            <div className="flex items-end gap-2">
-              <span className="text-4xl font-display font-bold text-foreground">{view.overall.percentage} %</span>
-              <LevelBadge level={view.overall.level} className="mb-1" />
-            </div>
-            <p className="text-[11px] text-muted-foreground">{LEVEL_LEGEND}</p>
-            <PillarRadar data={view.groups.map((g) => ({ attr: g.name, value: g.score }))} />
+            {formBlank ? (
+              <>
+                <span className="block text-4xl font-display font-bold text-muted-foreground">—</span>
+                <p className="text-sm text-muted-foreground">Escribe los resultados de hoy para ver el puntaje.</p>
+              </>
+            ) : (
+              <>
+                <div className="flex items-end gap-2">
+                  <span className="text-4xl font-display font-bold text-foreground">{view.overall.percentage} %</span>
+                  <LevelBadge level={view.overall.level} className="mb-1" />
+                </div>
+                <p className="text-[11px] text-muted-foreground">{LEVEL_LEGEND}</p>
+                <PillarRadar data={view.groups.map((g) => ({ attr: g.name, value: g.score }))} />
+              </>
+            )}
+            {lastEvaluation && (
+              // Mediodía: que la zona horaria del navegador no corra el día.
+              <p className="text-[11px] text-muted-foreground">Última evaluación: {formatDate(`${lastEvaluation}T12:00:00`)}</p>
+            )}
+            {keepsOlder && (
+              <p className="text-[11px] text-muted-foreground">
+                Las pruebas en blanco conservan su último resultado y cuentan en este puntaje.
+              </p>
+            )}
             {view.dirty && (
               <p className="text-[11px] text-[hsl(var(--kpi-amber))]">Vista previa: guarda para registrar los cambios.</p>
             )}
