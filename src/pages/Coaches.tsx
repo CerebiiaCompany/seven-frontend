@@ -137,7 +137,7 @@ const Coaches = () => {
 
   const copyStaffCredentials = async () => {
     if (!staffCredentials) return;
-    const text = `Bienvenido a Soccer Future.\n\nCorreo: ${staffCredentials.email}\nContraseña temporal: ${staffCredentials.password}\n\nInicia sesión y cambia tu contraseña cuando ingreses por primera vez.`;
+    const text = `Bienvenido a Soccer Future Data.\n\nCorreo: ${staffCredentials.email}\nContraseña temporal: ${staffCredentials.password}\n\nInicia sesión y cambia tu contraseña cuando ingreses por primera vez.`;
     await navigator.clipboard.writeText(text);
     toast({ title: "Credenciales copiadas." });
   };

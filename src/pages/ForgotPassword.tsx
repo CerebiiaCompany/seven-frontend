@@ -1,8 +1,9 @@
 import { type FormEvent, useState } from "react";
 import { Link } from "react-router-dom";
 import { isAxiosError } from "axios";
-import { ArrowLeft, LoaderCircle, Mail, MailCheck, Zap } from "lucide-react";
+import { ArrowLeft, LoaderCircle, Mail, MailCheck } from "lucide-react";
 import { toast } from "sonner";
+import { AuthBrand } from "@/components/AuthBrand";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -45,13 +46,7 @@ export default function ForgotPassword() {
     <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-background px-4 py-10 sm:px-6">
       <div className="absolute inset-0 auth-grid opacity-30" aria-hidden="true" />
       <div className="relative z-10 w-full max-w-md">
-        <div className="mb-8 flex flex-col items-center text-center">
-          <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-lg bg-primary shadow-[0_0_30px_hsl(var(--primary)/0.28)]">
-            <Zap className="h-7 w-7 text-primary-foreground" />
-          </div>
-          <p className="font-display text-2xl font-bold text-foreground">Soccer Future</p>
-          <p className="mt-1 text-xs font-semibold uppercase text-primary">Seven Soccer Club</p>
-        </div>
+        <AuthBrand />
 
         <section className="glass-card-elevated p-5 sm:p-7" aria-labelledby="forgot-password-title">
           <div className="mb-6">

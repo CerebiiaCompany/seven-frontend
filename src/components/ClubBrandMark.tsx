@@ -26,7 +26,7 @@ export function ClubBrandMark({ className }: ClubBrandMarkProps) {
   return (
     <img
       src={src}
-      alt="Soccer Future"
+      alt="Soccer Future Data"
       onError={() => setFailed(true)}
       className={cn("flex-shrink-0 object-contain", className)}
     />

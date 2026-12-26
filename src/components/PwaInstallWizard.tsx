@@ -626,7 +626,7 @@ export function PwaInstallWizard() {
               <img src="/icon.png" alt="" className="h-8 w-8 object-contain" />
             </span>
             <div className="min-w-0 leading-tight">
-              <p className="truncate font-display text-sm font-bold text-foreground">Soccer Future</p>
+              <p className="truncate font-display text-sm font-bold text-foreground">Soccer Future Data</p>
               <p className="truncate text-[10px] font-semibold uppercase tracking-wide text-primary">Seven Soccer Club</p>
             </div>
           </div>
