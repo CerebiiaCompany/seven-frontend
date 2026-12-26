@@ -2,14 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
-import { Search, ChevronRight } from "lucide-react";
+import { ChevronRight, Plus, Search } from "lucide-react";
 import { motion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { AssignCategoryDialog } from "@/components/player/AssignCategoryDialog";
 import { CheckboxFilter } from "@/components/CheckboxFilter";
 import { ListPagination } from "@/components/ListPagination";
 import { UserAvatar } from "@/components/UserAvatar";
 import { PlayerStandingBadge, type PlayerStanding } from "@/components/PlayerStandingBadge";
+import { useAuth } from "@/contexts/AuthContext";
 import { usePagination } from "@/hooks/use-pagination";
 import api from "@/lib/api";
 import { fetchAllPages } from "@/lib/pagination";
@@ -22,6 +24,8 @@ export interface Player {
   name: string;
   age: number;
   category: string;
+  // Opcional: la caché `sf_players` puede traer fichas anteriores a este campo.
+  hasCategory?: boolean;
   group: string;
   position: string;
   rating: number;
@@ -180,6 +184,7 @@ const mapApiPlayer = (r: ApiPlayer): Player => ({
   name: r.full_name || "Sin nombre",
   age: ageFrom(r.birth_date) ?? 0,
   category: r.category?.name || "Sin categoría",
+  hasCategory: Boolean(r.category),
   group: r.group?.name || "",
   position: r.position || "Sin posición",
   rating: 0,
@@ -230,6 +235,9 @@ const fetchConfirmed = async (categories: string[]): Promise<ApiPlayer[]> => {
 const PAGE_SIZE = 12;
 
 const Players = () => {
+  // Los mismos roles que autoriza el backend (`PlayerCategoryView`).
+  const canAssign = ["admin", "coach"].includes(useAuth().user?.role ?? "");
+  const [assigning, setAssigning] = useState<Player | null>(null);
   const [players, setPlayers] = useState<Player[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [search, setSearch] = useState("");
@@ -242,12 +250,14 @@ const Players = () => {
   const navigate = useNavigate();
   const { search: pageQuery } = useLocation();
 
-  useEffect(() => {
+  const loadCategories = useCallback(() => {
     api
       .get<string[]>("/players/categories/")
       .then(({ data }) => setCategories(data))
       .catch(() => { /* el filtro queda deshabilitado si falla */ });
   }, []);
+
+  useEffect(() => { loadCategories(); }, [loadCategories]);
 
   // El filtro de categoría (y el de "solo confirmados") se envían al backend
   // como query params — el servidor es quien realmente restringe los datos,
@@ -299,6 +309,13 @@ const Players = () => {
   // El perfil vuelve a la página desde la que se abrió.
   const openProfile = (player: Player) =>
     navigate(playerProfilePath(player), { state: { backTo: `/players${pageQuery}` } });
+
+  const replacePlayer = (data: ApiPlayer) => {
+    const updated = mapApiPlayer(data);
+    setPlayers((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    cachePlayers([updated]);
+    loadCategories();
+  };
 
   if (denied) {
     return (
@@ -394,6 +411,17 @@ const Players = () => {
                       </td>
                       <td className="px-5 py-3.5 text-sm text-foreground">
                         {player.category}{player.group ? ` ${player.group}` : ""}
+                        {canAssign && !player.hasCategory && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="mt-1.5 flex min-h-11 gap-1.5 whitespace-nowrap sm:min-h-9"
+                            aria-label={`Añadir a categoría a ${player.name}`}
+                            onClick={(e) => { e.stopPropagation(); setAssigning(player); }}
+                          >
+                            <Plus className="h-3.5 w-3.5" /> Añadir a categoría
+                          </Button>
+                        )}
                       </td>
                       <td className="px-5 py-3.5 text-sm text-foreground">{player.position}</td>
                       <td className="px-5 py-3.5 text-sm text-muted-foreground">
@@ -424,6 +452,7 @@ const Players = () => {
           </div>
         </motion.div>
         {!loading && <ListPagination pagination={pagination} label="deportistas" />}
+        <AssignCategoryDialog player={assigning} onClose={() => setAssigning(null)} onAssigned={replacePlayer} />
       </div>
     </DashboardLayout>
   );

@@ -1,11 +1,26 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
+import { toast } from "@/hooks/use-toast";
 import api from "@/lib/api";
 import Players from "./Players";
 
-vi.mock("@/lib/api", () => ({ default: { get: vi.fn() } }));
+vi.mock("@/lib/api", () => ({ default: { get: vi.fn(), patch: vi.fn() } }));
+const auth = vi.hoisted(() => ({ role: "admin" }));
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: auth }) }));
+vi.mock("@/hooks/use-toast", () => ({ toast: vi.fn() }));
 vi.mock("@/components/DashboardLayout", () => ({ DashboardLayout: ({ children }: { children: React.ReactNode }) => children }));
+
+// El Select de Radix no se abre en jsdom.
+vi.mock("@/components/ui/select", () => ({
+  Select: ({ value, onValueChange, disabled, children }: { value: string; onValueChange: (v: string) => void; disabled?: boolean; children: React.ReactNode }) => (
+    <select value={value} disabled={disabled} onChange={(e) => onValueChange(e.target.value)}><option value="" />{children}</select>
+  ),
+  SelectTrigger: () => null,
+  SelectValue: () => null,
+  SelectContent: ({ children }: { children: React.ReactNode }) => children,
+  SelectItem: ({ value, children }: { value: string; children: React.ReactNode }) => <option value={value}>{children}</option>,
+}));
 
 // La lista desplegable real tarda casi un minuto en jsdom.
 vi.mock("@/components/CheckboxFilter", () => ({
@@ -19,18 +34,23 @@ let players: ReturnType<typeof player>[] = [];
 const player = (n: number) => ({
   id: `p${n}`, slug: `jugador-${n}`, full_name: `Jugador ${n}`, email: `j${n}@example.com`, photo: null, phone_number: "",
   birth_date: "2012-01-01", guardian_name: "", city: "", status: "confirmed", group: null, position: "Defensa",
-  category: { id: "c", name: n % 2 ? "Sub-15" : "Sub-13" }, created_at: new Date(2026, 0, 1, 0, -n).toISOString(),
+  category: { id: "c", name: n % 2 ? "Sub-15" : "Sub-13" } as { id: string; name: string } | null, created_at: new Date(2026, 0, 1, 0, -n).toISOString(),
   payment_standing: { paz_y_salvo: n % 10 !== 0, reason: "" },
 });
 
 beforeEach(() => {
   localStorage.clear();
+  auth.role = "admin";
+  vi.mocked(api.patch).mockReset();
   players = Array.from({ length: 130 }, (_, i) => player(i + 1));
   vi.mocked(api.get).mockReset().mockImplementation(async (url, config) => {
     if (url === "/players/categories/") return { data: ["Sub-13", "Sub-15"] };
+    if (url === "/categories/") {
+      return { data: [{ id: "c1", name: "Sub-17", groups: [{ id: "g1", name: "A" }] }, { id: "c2", name: "Libre", groups: [] }] };
+    }
     const { page, page_size, category } = config!.params as { page: number; page_size: number; category?: string };
     const size = Math.min(page_size, apiPageSize);
-    const rows = players.filter((p) => !category || p.category.name === category);
+    const rows = players.filter((p) => !category || p.category?.name === category);
     return { data: { results: rows.slice((page - 1) * size, page * size), next: page * size < rows.length ? "x" : null } };
   });
 });
@@ -105,4 +125,55 @@ it("al volver del perfil conserva la página", async () => {
   click("Ver Jugador 30");
   click("Volver");
   await waitFor(() => expect(names()[0]).toBe(25));
+});
+
+const ADD = "Añadir a categoría a Jugador 2";
+const openWithoutCategory = async () => {
+  players = [player(1), { ...player(2), category: null }];
+  open();
+  await screen.findByText("Sin categoría");
+};
+
+it("añade a una categoría a quien no tiene y actualiza la fila sin abrir la ficha", async () => {
+  await openWithoutCategory();
+  expect(screen.getAllByRole("button", { name: /^Añadir a categoría/ })).toHaveLength(1);
+  click(ADD);
+  const dialog = await screen.findByRole("dialog");
+  await within(dialog).findByRole("option", { name: "Sub-17" });
+  const [category] = within(dialog).getAllByRole("combobox");
+  const save = within(dialog).getByRole("button", { name: "Guardar" });
+  expect(save).toBeDisabled();
+  fireEvent.change(category, { target: { value: "c1" } });
+  expect(save).toBeDisabled(); // falta el grupo
+  fireEvent.change(within(dialog).getAllByRole("combobox")[1], { target: { value: "g1" } });
+
+  vi.mocked(api.patch).mockResolvedValue({
+    data: { ...player(2), category: { id: "c1", name: "Sub-17" }, group: { id: "g1", name: "A" } },
+  });
+  fireEvent.click(save);
+
+  expect(await screen.findByText("Sub-17 A")).toBeInTheDocument();
+  expect(api.patch).toHaveBeenCalledWith("/players/p2/category/", { category_id: "c1", group_id: "g1" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(screen.queryByRole("button", { name: ADD })).not.toBeInTheDocument();
+  expect(names()).toEqual([1, 2]);
+});
+
+it("una categoría sin grupos no lo exige y un error deja el diálogo abierto", async () => {
+  await openWithoutCategory();
+  click(ADD);
+  const dialog = await screen.findByRole("dialog");
+  await within(dialog).findByRole("option", { name: "Libre" });
+  fireEvent.change(within(dialog).getAllByRole("combobox")[0], { target: { value: "c2" } });
+  vi.mocked(api.patch).mockRejectedValue(new Error("x"));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
+  await waitFor(() => expect(toast).toHaveBeenCalledWith({ title: "No se pudo asignar la categoría", variant: "destructive" }));
+  expect(api.patch).toHaveBeenCalledWith("/players/p2/category/", { category_id: "c2", group_id: null });
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+});
+
+it.each([["coach", 1], ["psychologist", 0]])("el rol %s ve %i botones", async (role, count) => {
+  auth.role = role;
+  await openWithoutCategory();
+  expect(screen.queryAllByRole("button", { name: /^Añadir a categoría/ })).toHaveLength(count);
 });
