@@ -153,7 +153,7 @@ function periodName(period: string) {
 
 const PAYMENT_STATE_UI: Record<PaymentState, { label: string; box: string; text: string; icon: typeof CheckCircle2 }> = {
   al_dia: { label: "Al día", box: "bg-primary/10 border-primary/20", text: "text-primary", icon: CheckCircle2 },
-  pendiente: { label: "Pendiente de pago", box: "bg-[hsl(var(--kpi-amber))]/10 border-[hsl(var(--kpi-amber))]/30", text: "text-[hsl(var(--kpi-amber))]", icon: Clock },
+  pendiente: { label: "Pago pendiente", box: "bg-[hsl(var(--kpi-amber))]/10 border-[hsl(var(--kpi-amber))]/30", text: "text-[hsl(var(--kpi-amber))]", icon: Clock },
   por_activar: { label: "Por activar", box: "bg-[hsl(var(--kpi-amber))]/10 border-[hsl(var(--kpi-amber))]/30", text: "text-[hsl(var(--kpi-amber))]", icon: Clock },
   atrasado: { label: "Atrasado", box: "bg-destructive/10 border-destructive/30", text: "text-destructive", icon: AlertTriangle },
 };
@@ -194,6 +194,46 @@ const initialGoals: Goal[] = [
   { label: "Entrenamientos", current: 12, total: 14 },
   { label: "Pases completados", current: 87, total: 100 },
 ];
+
+/** Lo que se muestra como pendiente en "Estado de pago": las mensualidades juntas y cada cobro aparte. */
+interface PendingItem {
+  key: string;
+  type: "Mensualidad" | "Matrícula" | "Personalizado";
+  concept: string;
+  amount: number;
+  note: string;
+  alert: boolean;
+  /** Tarjeta donde se paga; las mensualidades se pagan en "Estado de pago". */
+  cardId?: string;
+}
+
+const chargeItem = (type: PendingItem["type"], charge: PendingCharge): PendingItem => ({
+  key: chargeCardId(charge.id),
+  type,
+  concept: charge.concept,
+  amount: charge.amount_in_cents,
+  note: charge.in_progress ? "En proceso: aún no se ha confirmado"
+    : charge.status === "pending" ? "Por pagar" : "El pago no fue aprobado",
+  alert: charge.status !== "pending",
+  cardId: chargeCardId(charge.id),
+});
+
+const pendingItems = (status: PaymentStatusDto): PendingItem[] => {
+  const [firstDue] = status.due_periods;
+  const months = status.due_periods.length;
+  return [
+    ...(status.pending_enrollment ? [chargeItem("Matrícula", status.pending_enrollment)] : []),
+    ...(firstDue ? [{
+      key: "monthly",
+      type: "Mensualidad" as const,
+      concept: months > 1 ? `${months} mensualidades` : `Mensualidad de ${periodName(firstDue.period)}`,
+      amount: status.amount_due_in_cents,
+      note: `${firstDue.overdue ? "Venció" : "Vence"} el ${paymentDate(firstDue.due_date)}`,
+      alert: firstDue.overdue,
+    }] : []),
+    ...(status.pending_custom ?? []).map((charge) => chargeItem("Personalizado", charge)),
+  ];
+};
 
 const chargeCardId = (paymentId?: string | null) => `cobro-${paymentId}`;
 
@@ -919,7 +959,7 @@ export default function Family() {
               )}
             </Card>
 
-            <Card ref={paymentCardRef} className="p-5">
+            <Card ref={paymentCardRef} role="region" aria-label="Estado de pago" className="p-5">
               <h3 className="font-semibold mb-3 flex items-center gap-2">
                 <CreditCard className="w-4 h-4 text-primary" /> Estado de pago
               </h3>
@@ -932,10 +972,11 @@ export default function Family() {
               ) : !paymentStatus ? (
                 <p className="text-xs text-muted-foreground py-4 text-center">Esta cuenta no tiene cobros asociados.</p>
               ) : (() => {
-                const ui = PAYMENT_STATE_UI[paymentStatus.state];
+                const items = pendingItems(paymentStatus);
+                // El backend solo mira lo que afecta a estar activo; aquí cuenta todo lo que falta por pagar.
+                const state = paymentStatus.state === "al_dia" && items.length > 0 ? "pendiente" : paymentStatus.state;
+                const ui = PAYMENT_STATE_UI[state];
                 const StateIcon = ui.icon;
-                const firstDue = paymentStatus.due_periods[0];
-                const months = paymentStatus.due_periods.length;
                 return (
                   <>
                     <div className={cn("p-3 rounded-lg border", ui.box)}>
@@ -944,27 +985,47 @@ export default function Family() {
                         <span className={cn("text-sm font-semibold", ui.text)}>{ui.label}</span>
                       </div>
                       {paymentStatus.reason && <p className="mb-1 text-xs">{paymentStatus.reason}</p>}
-                      {paymentStatus.amount_due_in_cents === 0 ? (
-                        <p className="text-xs text-muted-foreground">
-                          {paymentStatus.next_due
-                            ? `Próximo pago: ${paymentDate(paymentStatus.next_due.due_date)} • ${moneyFromCents(paymentStatus.monthly_fee_in_cents)}`
-                            : paymentStatus.state === "por_activar" && !pendingEnrollment ? "El club te asignará la fecha y los valores de pago."
-                            : pendingEnrollment || pendingCustom.length ? "No tienes mensualidades pendientes." : "No tienes pagos pendientes."}
-                        </p>
-                      ) : (
-                        <div className="space-y-0.5 text-xs text-muted-foreground">
-                          <p>
-                            Valor a pagar:{" "}
-                            <span className="font-semibold text-foreground">{moneyFromCents(paymentStatus.amount_due_in_cents)}</span>
-                            {months > 1 && ` (${months} mensualidades)`}
+                      {items.length > 0 && (
+                        <>
+                          <ul className="mt-2 divide-y divide-border/60 border-y border-border/60">
+                            {items.map((item) => (
+                              <li key={item.key} className="flex items-start justify-between gap-3 py-2 text-xs">
+                                <div className="min-w-0">
+                                  <p className="text-[11px] text-muted-foreground">{item.type}</p>
+                                  <p className="break-words font-medium">{item.concept}</p>
+                                  <p className={item.alert ? "text-destructive" : "text-muted-foreground"}>{item.note}</p>
+                                </div>
+                                <div className="shrink-0 text-right">
+                                  <p className="font-semibold">{moneyFromCents(item.amount)}</p>
+                                  {item.cardId && (
+                                    <Button
+                                      variant="link" size="sm" className="h-8 px-0 text-xs"
+                                      aria-label={`Ver cobro: ${item.concept}`}
+                                      onClick={() => document.getElementById(item.cardId!)?.scrollIntoView({ behavior: "smooth", block: "center" })}
+                                    >
+                                      Ver cobro
+                                    </Button>
+                                  )}
+                                </div>
+                              </li>
+                            ))}
+                          </ul>
+                          <p className="flex justify-between gap-3 py-2 text-sm font-semibold">
+                            <span>Total por pagar</span>
+                            <span>{moneyFromCents(items.reduce((sum, item) => sum + item.amount, 0))}</span>
                           </p>
-                          {firstDue && (
-                            <p>
-                              {firstDue.overdue ? "Venció el" : "Vence el"} {paymentDate(firstDue.due_date)}
-                              {months === 1 && <> • {periodName(firstDue.period)}</>}
-                            </p>
-                          )}
-                        </div>
+                        </>
+                      )}
+                      {paymentStatus.next_due ? (
+                        <p className="text-xs text-muted-foreground">
+                          Próxima mensualidad: {paymentDate(paymentStatus.next_due.due_date)} • {moneyFromCents(paymentStatus.monthly_fee_in_cents)}
+                        </p>
+                      ) : items.length === 0 && (
+                        <p className="text-xs text-muted-foreground">
+                          {state === "al_dia" ? "No tienes pagos pendientes."
+                            : state === "por_activar" ? "El club te asignará la fecha y los valores de pago."
+                            : "El club debe definir el valor a pagar."}
+                        </p>
                       )}
                       <p className="text-[11px] text-muted-foreground mt-1.5">
                         Último pago:{" "}
@@ -973,7 +1034,7 @@ export default function Family() {
                           : "sin pagos registrados"}
                       </p>
                     </div>
-                    {wompiReturn && paymentStatus.state !== "al_dia" && (
+                    {wompiReturn && state !== "al_dia" && (
                       <p
                         role="status"
                         className={cn(
@@ -989,7 +1050,7 @@ export default function Family() {
                           : "Pago en proceso: aún no se ha confirmado."}
                       </p>
                     )}
-                    {paymentStatus.state !== "al_dia" && paymentStatus.amount_due_in_cents > 0 && (
+                    {paymentStatus.amount_due_in_cents > 0 && (
                       <Button
                         className="w-full mt-3 gap-2"
                         size="sm"
@@ -998,7 +1059,7 @@ export default function Family() {
                         disabled={!!paying}
                       >
                         {paying === "monthly" ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-4 h-4" />}
-                        Pagar
+                        {paymentStatus.due_periods.length > 1 ? "Pagar mensualidades" : "Pagar mensualidad"}
                       </Button>
                     )}
                   </>
