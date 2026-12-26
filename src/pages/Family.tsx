@@ -686,7 +686,7 @@ export default function Family() {
                       ? "Inscripción rechazada"
                       : "Deportista confirmado"}
                 </p>
-                <div className="grid grid-cols-3 sm:flex gap-x-3 sm:gap-x-6 mt-3">
+                <div className="grid grid-cols-[auto_auto_auto] sm:flex gap-x-3 sm:gap-x-6 mt-3">
                   <div>
                     <p className="text-xs text-muted-foreground">Goles temporada</p>
                     {matchStatsLoading ? (
