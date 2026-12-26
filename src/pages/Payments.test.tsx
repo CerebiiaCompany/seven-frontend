@@ -78,7 +78,7 @@ describe("Pagos con muchos deportistas", () => {
     vi.mocked(api.post).mockResolvedValue({ data: { total: count, queued: count, skipped: 0, failed: 0 } });
     render(<Payments />, { wrapper: MemoryRouter });
 
-    await waitFor(() => expect(kpi("Deportistas en mora")).toHaveTextContent(`${count} / ${count}`), { timeout: 10000 });
+    await waitFor(() => expect(kpi("Deportistas con deuda")).toHaveTextContent(`${count} / ${count}`), { timeout: 10000 });
     expect(kpi("Matrícula pendiente")).toHaveTextContent(String(count));
     const params = vi.mocked(api.get).mock.calls.filter(([url]) => url === "/players/").map(([, c]) => c?.params as { status: string });
     expect(params.every((p) => p.status === "confirmed")).toBe(true);
@@ -103,14 +103,14 @@ describe("Pagos con muchos deportistas", () => {
     render(<Payments />, { wrapper: MemoryRouter });
 
     expect(await screen.findByRole("alert")).toHaveTextContent("No se pudieron cargar todos los datos");
-    expect(screen.queryByText("Deportistas en mora")).not.toBeInTheDocument();
+    expect(screen.queryByText("Deportistas con deuda")).not.toBeInTheDocument();
     expect(screen.queryByText("Deportista 1")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Registrar pago" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Cobro personalizado" })).toBeDisabled();
 
     failingPage = 0;
     fireEvent.click(screen.getByRole("button", { name: "Reintentar" }));
-    await waitFor(() => expect(kpi("Deportistas en mora")).toHaveTextContent("150 / 150"), { timeout: 10000 });
+    await waitFor(() => expect(kpi("Deportistas con deuda")).toHaveTextContent("150 / 150"), { timeout: 10000 });
   }, 30000);
 
   it("si fallan los pagos no marca a todos en mora", async () => {
@@ -126,7 +126,7 @@ describe("Pagos con muchos deportistas", () => {
   });
 });
 
-describe("Aviso de mora por tipo", () => {
+describe("Aviso de deuda por tipo", () => {
   let seq = 0;
   /** Los cobros más nuevos van después: `seq` ordena `created_at` */
   const charge = (n: number, type: string, status: string, pesos: number, extra = {}) => ({
@@ -152,10 +152,10 @@ describe("Aviso de mora por tipo", () => {
       },
     }));
     render(<Payments />, { wrapper: MemoryRouter });
-    await screen.findByText("Deportistas en mora");
+    await screen.findByText("Deportistas con deuda");
   };
 
-  const notice = () => screen.queryByRole("region", { name: "Deuda en mora" });
+  const notice = () => screen.queryByRole("region", { name: "Deuda por pagar" });
   const blocks = () => within(notice()!).getAllByRole("listitem").map((li) => li.textContent);
 
   it("sin deuda no hay aviso", async () => {
@@ -165,14 +165,14 @@ describe("Aviso de mora por tipo", () => {
       charge(4, "premium", "pending", 29900), charge(4, "premium", "declined", 29900),
     ]);
     expect(notice()).toBeNull();
-    expect(kpi("Saldo en mora")).toHaveTextContent("$0");
-    expect(kpi("Deportistas en mora")).toHaveTextContent("0 / 4");
+    expect(kpi("Saldo por pagar")).toHaveTextContent("$0");
+    expect(kpi("Deportistas con deuda")).toHaveTextContent("0 / 4");
   });
 
   it("solo mensualidades, en singular", async () => {
     await show(1, []);
     expect(blocks()).toEqual([expect.stringMatching(/^Mensualidades1 deportista · \$/)]);
-    expect(notice()).toHaveTextContent("1 deportista en mora");
+    expect(notice()).toHaveTextContent("1 deportista con deuda");
   });
 
   it("solo matrículas: sin cobro enviado ni vencer no hay monto", async () => {
@@ -191,9 +191,9 @@ describe("Aviso de mora por tipo", () => {
       charge(1, "enrollment", "pending", 250000), charge(1, "custom", "pending", 80000), charge(2, "custom", "pending", 50000),
     ]);
     expect(blocks()).toHaveLength(3);
-    expect(notice()).toHaveTextContent("2 deportistas en mora");
-    expect(kpi("Deportistas en mora")).toHaveTextContent("2 / 4");
-    const total = kpi("Saldo en mora")!.textContent!;
+    expect(notice()).toHaveTextContent("2 deportistas con deuda");
+    expect(kpi("Deportistas con deuda")).toHaveTextContent("2 / 4");
+    const total = kpi("Saldo por pagar")!.textContent!;
     expect(notice()).toHaveTextContent(`Total: ${total}`);
     const monthly = Number(blocks()[0]!.match(/\$([\d.]+)/)![1].replace(/\./g, ""));
     expect(Number(total.replace(/\D/g, ""))).toBe(monthly + 380000);
@@ -241,6 +241,72 @@ describe("Aviso de mora por tipo", () => {
   });
 });
 
+describe("Estado de cada deportista", () => {
+  const inDays = (days: number) => iso(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days));
+  /** Lejos de cualquier vencimiento: la próxima mensualidad es dentro de 20 días */
+  const upToDate = (extra: object = {}) =>
+    billingOf(inDays(20), { next_enrollment: { period: YEAR, due_date: inDays(200), overdue: false, chargeable: false }, ...extra });
+  let seq = 0;
+  const player = (id: string, state: string, billing: object, reason = "") =>
+    ({ ...makePlayer(1), id, full_name: `Deportista ${id}`, billing, payment_standing: standingOf(state, reason) });
+  const charge = (playerId: string, type: string, status = "pending", extra = {}) => ({
+    id: `e${++seq}`, player: { id: playerId, full_name: `Deportista ${playerId}` }, type, status, concept: type, period: type === "enrollment" ? YEAR : "",
+    amount: 1000, amount_in_cents: 100000, reference: `E${seq}`, wompi_id: "", status_display: status, notes: "", months: [],
+    method: "wompi", paid_at: null, recorded_by: null, created_at: new Date(2020, 0, 1, 0, seq).toISOString(), ...extra,
+  });
+  const show = async (players: object[], charges: object[] = []) => {
+    vi.mocked(api.get).mockImplementation(async (url) => ({ data: { next: null, results: url === "/players/" ? players : charges } }));
+    render(<Payments />, { wrapper: MemoryRouter });
+    await screen.findByText("Deportista A");
+  };
+  /** Texto de la celda Estado */
+  const stateOf = (id: string) => screen.getByText(`Deportista ${id}`).closest("tr")!.children[5].textContent;
+  const mora = "En mora: 1 mensualidad vencida";
+  const awaiting = "Pendiente del primer pago: matrícula y mensualidad";
+
+  it.each([
+    ["nada", "al_dia", upToDate(), "", [], "Al día"],
+    ["un personalizado", "al_dia", upToDate(), "", [["custom"]], "Pago pendienteDebe: personalizado"],
+    ["un personalizado rechazado", "al_dia", upToDate(), "", [["custom", "declined"]], "Pago pendienteDebe: personalizado"],
+    ["un personalizado en proceso", "al_dia", upToDate(), "", [["custom", "pending", { wompi_id: "t" }]], "Pago pendienteDebe: personalizado"],
+    ["solo cobros pagados, anulados o Premium", "al_dia", upToDate(), "", [["custom", "approved"], ["custom", "voided"], ["premium"]], "Al día"],
+    ["la matrícula enviada", "al_dia", upToDate(), "", [["enrollment"]], "Pago pendienteDebe: matrícula"],
+    ["una mensualidad por vencer", "pendiente", billingOf(inDays(3), { next_enrollment: null }), "", [], "Pago pendienteDebe: mensualidad"],
+    ["una renovación por vencer sin cobro enviado", "pendiente", upToDate({ next_enrollment: { period: YEAR, due_date: inDays(5), overdue: false, chargeable: true } }), "", [], "Pago pendienteDebe: matrícula"],
+    ["los tres, sin repetir", "pendiente", billingOf(inDays(3), { next_enrollment: null }), "", [["enrollment"], ["custom"], ["custom"]], "Pago pendienteDebe: matrícula, mensualidad y personalizado"],
+    ["mora y un personalizado", "atrasado", billingOf(enrolled, { next_enrollment: null }), mora, [["custom"]], `En mora${mora}También debe: personalizado`],
+    ["solo mora", "atrasado", billingOf(enrolled, { next_enrollment: null }), mora, [], `En mora${mora}`],
+    ["el primer pago y un personalizado", "por_activar", billingOf(inDays(2)), awaiting, [["enrollment"], ["custom"]], `Por activar${awaiting}También debe: personalizado`],
+  ] as [string, string, object, string, [string, string?, object?][], string][])("debe %s", async (_, state, billing, reason, charges, expected) => {
+    await show([player("A", state, billing, reason)], charges.map(([type, status, extra]) => charge("A", type, status, extra)));
+    expect(stateOf("A")).toBe(expected);
+  });
+
+  it("filtro y Excel usan los mismos estados, y el aviso de mora no llega a quien solo tiene pagos sin vencer", async () => {
+    await show([
+      player("A", "al_dia", upToDate()), player("B", "al_dia", upToDate()),
+      player("C", "atrasado", billingOf(enrolled, { next_enrollment: null }), mora), player("D", "por_activar", billingOf(inDays(2)), awaiting),
+    ], [charge("B", "custom"), charge("C", "custom")]);
+    const filter = screen.getAllByRole("combobox")[1];
+    const labels = { al_dia: ["A", "Al día"], pendiente: ["B", "Pago pendiente"], mora: ["C", "En mora"], por_activar: ["D", "Por activar"] };
+    for (const [value, [id, label]] of Object.entries(labels)) {
+      fireEvent.change(filter, { target: { value } });
+      expect(within(filter).getByRole("option", { name: label })).toHaveValue(value);
+      expect(screen.getAllByText(/^Deportista [A-D]$/).map((el) => el.textContent)).toEqual([`Deportista ${id}`]);
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Exportar" })));
+      const { rows, filters } = vi.mocked(downloadExcelReport).mock.lastCall![0];
+      expect(rows.map((row) => [row[0], row[7]])).toEqual([[`Deportista ${id}`, label]]);
+      expect(filters).toEqual([label]);
+    }
+
+    vi.mocked(api.post).mockResolvedValue({ data: { total: 1, queued: 1, skipped: 0, failed: 0 } });
+    fireEvent.click(screen.getByRole("button", { name: "Notificar mensualidades" }));
+    await act(async () => fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /Enviar/ })));
+    const [, body] = vi.mocked(api.post).mock.calls[0] as [string, { recipients: { player_id: string }[] }];
+    expect(body.recipients.map((r) => r.player_id)).toEqual(["C"]);
+  });
+});
+
 describe("Exportar", () => {
   const exported = () => vi.mocked(downloadExcelReport).mock.calls[0][0];
 
@@ -249,7 +315,7 @@ describe("Exportar", () => {
     let finish = () => {};
     vi.mocked(downloadExcelReport).mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
     render(<Payments />, { wrapper: MemoryRouter });
-    await screen.findByText("Deportistas en mora");
+    await screen.findByText("Deportistas con deuda");
     fireEvent.change(screen.getByPlaceholderText("Buscar deportista o acudiente..."), { target: { value: "Deportista 12" } });
     fireEvent.click(screen.getByRole("button", { name: "Exportar" }));
     expect(screen.getByRole("button", { name: "Exportar" })).toBeDisabled();
@@ -274,7 +340,7 @@ describe("Exportar", () => {
     total = 1;
     vi.mocked(downloadExcelReport).mockRejectedValue(new Error("sin red"));
     render(<Payments />, { wrapper: MemoryRouter });
-    await screen.findByText("Deportistas en mora");
+    await screen.findByText("Deportistas con deuda");
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Exportar" })));
     expect(toast.error).toHaveBeenCalledWith("No se pudo exportar el archivo", expect.anything());
     expect(screen.getByRole("button", { name: "Exportar" })).toBeEnabled();
@@ -305,7 +371,7 @@ describe("Paginación", { timeout: 20000 }, () => {
       return { data: { results: all.slice((page - 1) * size, page * size), next: page * size < all.length ? "x" : null } };
     });
     render(<Payments />, { wrapper: MemoryRouter });
-    await screen.findByText("Deportistas en mora");
+    await screen.findByText("Deportistas con deuda");
   };
 
   // Por texto y etiqueta: con tantas filas, buscar por rol es muy lento en jsdom
@@ -407,8 +473,8 @@ describe("Paginación", { timeout: 20000 }, () => {
   it("tarjetas, avisos y Excel cubren todos los registros desde cualquier página", async () => {
     await show();
     const summary = () => [
-      kpi("Saldo en mora"), kpi("Deportistas en mora"), kpi("Matrícula pendiente"), kpi("Ingresos del mes"),
-      screen.getByRole("region", { name: "Deuda en mora" }),
+      kpi("Saldo por pagar"), kpi("Deportistas con deuda"), kpi("Matrícula pendiente"), kpi("Ingresos del mes"),
+      screen.getByRole("region", { name: "Deuda por pagar" }),
     ].map((el) => el!.textContent);
     const before = summary();
     expect(before[1]).toBe("25 / 25");
@@ -480,7 +546,7 @@ describe("Fecha y valores por deportista", () => {
       data: { next: null, results: url === "/players/" ? [server.player] : charges },
     }));
     render(<Payments />, { wrapper: MemoryRouter });
-    await screen.findByText("Deportistas en mora");
+    await screen.findByText("Deportistas con deuda");
     return server;
   };
   const openTab = (name: string) => fireEvent.mouseDown(screen.getByRole("tab", { name }), { button: 0 });
@@ -547,7 +613,7 @@ describe("Fecha y valores por deportista", () => {
 
   it("la renovación vencida sin cobro enviado cuenta como deuda", async () => {
     await show(player(billingOf(today, { next_enrollment: { ...first, overdue: true } }), "atrasado", "En mora: matrícula vencida"));
-    expect(screen.getByRole("region", { name: "Deuda en mora" })).toHaveTextContent("Matrículas1 deportista · $250.000");
-    expect(kpi("Saldo en mora")).toHaveTextContent("$250.000");
+    expect(screen.getByRole("region", { name: "Deuda por pagar" })).toHaveTextContent("Matrículas1 deportista · $250.000");
+    expect(kpi("Saldo por pagar")).toHaveTextContent("$250.000");
   });
 });

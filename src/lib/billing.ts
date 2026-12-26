@@ -26,6 +26,14 @@ export const hasBillingGaps = (billing: PlayerBilling | null | undefined) =>
 export const enrollmentOwed = ({ first_payment_date, next_enrollment }: PlayerBilling) =>
   !!next_enrollment && (next_enrollment.overdue || next_enrollment.period === first_payment_date?.slice(0, 4));
 
+/** `PlayerPaymentStatusService.DUE_WINDOW_DAYS` del backend: desde cuántos días antes se cuenta como pendiente */
+const DUE_WINDOW_DAYS = 5;
+
+/** Ya venció o vence dentro de la ventana de pago */
+export const isDueSoon = (due: Date | string, now = new Date()) =>
+  (typeof due === "string" ? new Date(`${due}T00:00:00`) : due)
+    <= new Date(now.getFullYear(), now.getMonth(), now.getDate() + DUE_WINDOW_DAYS);
+
 /**
  * Mensualidades desde la primera fecha de pago, el mismo día de cada mes (o el último
  * si es más corto). Misma regla que `PlayerPaymentStatusService` del backend: la que
