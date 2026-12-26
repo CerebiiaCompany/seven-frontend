@@ -22,7 +22,6 @@ const ROLE_COLOR_VAR: Record<string, string> = {
   aux_admin: "--kpi-amber",
   coach: "--kpi-blue",
   psychologist: "--kpi-purple",
-  player: "--kpi-green",
 };
 const roleColorVar = (role: string) => ROLE_COLOR_VAR[role] ?? "--primary";
 
@@ -80,6 +79,9 @@ const emptyInvite = { first_name: "", last_name: "", email: "", phone_number: ""
 // el flujo público con esos datos).
 const INVITABLE_ROLES = new Set(["coach", "psychologist", "admin", "aux_admin"]);
 
+// Los jugadores se gestionan en Deportistas, no aquí.
+const isStaffRole = (role: string) => role !== "player";
+
 const randomPassword = () => crypto.randomUUID().replace(/-/g, "").slice(0, 12);
 
 /**
@@ -114,8 +116,8 @@ export function UsersPanel() {
         api.get<RoleOption[]>("/users/roles/"),
       ]);
       setDenied(false);
-      setUsers(usersRes.data);
-      setRoles(rolesRes.data);
+      setUsers(usersRes.data.filter((u) => isStaffRole(u.role)));
+      setRoles(rolesRes.data.filter((r) => isStaffRole(r.value)));
       try {
         const { data } = await api.get<CategoryOption[]>("/categories/");
         setCategories(data);
