@@ -21,7 +21,7 @@ import {
 import { toast } from "sonner";
 import api from "@/lib/api";
 import { downloadExcelReport, type ExcelReport } from "@/lib/excelReport";
-import { buildSchedule, enrollmentOwed, hasBillingGaps, pad, type PlayerBilling } from "@/lib/billing";
+import { buildSchedule, enrollmentOwed, hasBillingGaps, isDueSoon, pad, type PlayerBilling } from "@/lib/billing";
 import { fetchAllPages } from "@/lib/pagination";
 import { PlayerBillingDialog } from "@/components/PlayerBillingDialog";
 import { useAuth } from "@/contexts/AuthContext";
@@ -35,7 +35,7 @@ import { usePagination, type PaginationState } from "@/hooks/use-pagination";
 export type PaymentType = "monthly" | "enrollment" | "custom" | "premium";
 export type PaymentStatus = "pending" | "approved" | "declined" | "voided" | "error";
 export type PaymentMethod = "wompi" | "cash" | "transfer";
-type MembershipState = "al_dia" | "mora" | "por_activar";
+type MembershipState = "al_dia" | "pendiente" | "mora" | "por_activar";
 
 /** Categoría embebida en el jugador */
 interface PlayerCategory {
@@ -218,14 +218,24 @@ const sumAmount = (charges: Payment[]) => charges.reduce((sum, p) => sum + p.amo
 
 const playersLabel = (n: number) => `${n} ${n === 1 ? "deportista" : "deportistas"}`;
 
+const stateLabels: Record<MembershipState, string> = {
+  al_dia: "Al día", pendiente: "Pago pendiente", mora: "En mora", por_activar: "Por activar",
+};
+
 const paymentStateBadge = (state: MembershipState) =>
   state === "mora"
-    ? <Badge variant="destructive">En mora</Badge>
+    ? <Badge variant="destructive">{stateLabels.mora}</Badge>
     : state === "por_activar"
-    ? <Badge variant="outline" className="border-[hsl(var(--kpi-amber))]/40 text-[hsl(var(--kpi-amber))]">Por activar</Badge>
-    : <Badge className="bg-primary/15 text-primary border-0">Al día</Badge>;
+    ? <Badge variant="outline" className="border-[hsl(var(--kpi-amber))]/40 text-[hsl(var(--kpi-amber))]">{stateLabels.por_activar}</Badge>
+    : state === "pendiente"
+    ? <Badge className="whitespace-nowrap bg-[hsl(var(--kpi-amber))]/15 text-[hsl(var(--kpi-amber))] border-0">{stateLabels.pendiente}</Badge>
+    : <Badge className="bg-primary/15 text-primary border-0">{stateLabels.al_dia}</Badge>;
 
-const stateLabels: Record<MembershipState, string> = { al_dia: "Al día", mora: "En mora", por_activar: "Por activar" };
+/** Qué debe, sin repetir lo que ya dice el motivo del backend ("En mora: 2 mensualidades vencidas") */
+const owedNote = (owes: string[], reason: string) => {
+  const missing = owes.filter((type) => !reason.toLowerCase().includes(type));
+  return missing.length ? `${reason ? "También debe" : "Debe"}: ${missing.join(", ").replace(/, ([^,]*)$/, " y $1")}` : "";
+};
 
 const enrollmentBadge = (active: boolean) =>
   active
@@ -347,7 +357,18 @@ export default function Payments() {
       const overdue = schedule.filter((s) => s.overdue);
       const charge = openEnrollment(own);
       const next = billing?.next_enrollment;
-      const state = player.payment_standing?.payment_state;
+      const customDue = openCustom(own);
+      const standing = player.payment_standing?.payment_state;
+      // El backend solo mira lo que afecta a estar activo; "al día" exige además no tener cobros por pagar
+      const state: MembershipState = standing === "atrasado" ? "mora"
+        : standing === "por_activar" ? "por_activar"
+        : standing === "pendiente" || charge || customDue.length ? "pendiente"
+        : "al_dia";
+      const owes = [
+        (charge || (next && isDueSoon(next.due_date))) && "matrícula",
+        schedule.some((s) => !s.paid && isDueSoon(s.dueDate)) && "mensualidad",
+        customDue.length > 0 && "personalizado",
+      ].filter((type): type is string => !!type);
       return [player.id, {
         schedule,
         paidPeriods,
@@ -359,10 +380,10 @@ export default function Payments() {
         // Vencida y todavía sin cobro enviado
         enrollmentUnsent: next?.overdue && !charge ? billing?.enrollment_fee ?? 0 : 0,
         nextEnrollment: next,
-        customDue: openCustom(own),
+        customDue,
         incomplete: hasBillingGaps(billing),
-        // El del backend: incluye la renovación de la matrícula y el primer pago
-        state: (state === "atrasado" ? "mora" : state === "por_activar" ? "por_activar" : "al_dia") as MembershipState,
+        state,
+        owedNote: state === "al_dia" ? "" : owedNote(owes, player.payment_standing?.reason ?? ""),
         reason: player.payment_standing?.reason ?? "",
       }];
     }));
@@ -786,9 +807,7 @@ export default function Payments() {
           <SelectTrigger className="lg:w-36"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">Pagos: todos</SelectItem>
-            <SelectItem value="al_dia">Al día</SelectItem>
-            <SelectItem value="mora">En mora</SelectItem>
-            <SelectItem value="por_activar">Por activar</SelectItem>
+            {Object.entries(stateLabels).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
             <SelectItem value="sin_datos">Sin datos de cobro</SelectItem>
           </SelectContent>
         </Select>
@@ -809,8 +828,8 @@ export default function Payments() {
 
   const kpis = [
     { label: "Ingresos del mes", value: money(monthRevenue), icon: DollarSign, color: "kpi-green" },
-    { label: "Saldo en mora", value: money(totalDebt), icon: AlertTriangle, color: "kpi-red" },
-    { label: "Deportistas en mora", value: `${debtorCount} / ${players.length}`, icon: Wallet, color: "kpi-amber" },
+    { label: "Saldo por pagar", value: money(totalDebt), icon: AlertTriangle, color: "kpi-red" },
+    { label: "Deportistas con deuda", value: `${debtorCount} / ${players.length}`, icon: Wallet, color: "kpi-amber" },
     { label: "Matrícula pendiente", value: String(withoutEnrollment), icon: GraduationCap, color: "kpi-blue" },
   ];
 
@@ -872,13 +891,13 @@ export default function Payments() {
               ))}
             </div>
 
-            {/* Alerta mora */}
+            {/* Deuda: lo vencido y los cobros enviados sin pagar */}
             {debtorCount > 0 && (
-              <Card role="region" aria-label="Deuda en mora" className="px-4 pt-2.5 pb-1.5 border-destructive/30 bg-destructive/5">
+              <Card role="region" aria-label="Deuda por pagar" className="px-4 pt-2.5 pb-1.5 border-destructive/30 bg-destructive/5">
                 <div className="flex items-center justify-between gap-3 text-sm">
                   <p className="flex items-center gap-2 font-semibold">
                     <AlertTriangle className="w-4 h-4 text-destructive flex-shrink-0" />
-                    {playersLabel(debtorCount)} en mora
+                    {playersLabel(debtorCount)} con deuda
                   </p>
                   <p className="font-semibold whitespace-nowrap">Total: {money(totalDebt)}</p>
                 </div>
@@ -998,6 +1017,7 @@ export default function Payments() {
                                 <TableCell>
                                   {paymentStateBadge(s.state)}
                                   {s.reason && <p className="mt-1 max-w-48 text-[11px] leading-tight text-muted-foreground">{s.reason}</p>}
+                                  {s.owedNote && <p className="mt-1 max-w-48 text-[11px] leading-tight text-muted-foreground">{s.owedNote}</p>}
                                 </TableCell>
                                 <TableCell className="text-right whitespace-nowrap">
                                   <Button
