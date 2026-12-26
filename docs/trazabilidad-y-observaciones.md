@@ -9,7 +9,7 @@ En el perfil de cada deportista (**Deportistas → clic en el nombre**) ahora ha
 - **Trazabilidad de posiciones**: los cambios de posición de juego, por ejemplo de mediocampista a defensa.
 - **Galería de videos**: los videos quedan guardados en la plataforma y se ven desde cualquier equipo.
 
-El deportista ve las observaciones compartidas en **Portal Futbolista → Comentarios**.
+El deportista ve las observaciones compartidas en **Portal Futbolista → Comentarios** y la evolución de sus evaluaciones en **Portal Futbolista → Progreso**.
 
 ## Cómo se usa
 
@@ -59,7 +59,7 @@ Si un video no se reproduce, pulsa **Reintentar**. Si sigue igual, el navegador 
 | Ver observaciones | Todas | Todas las del deportista | No | No | No | Solo las suyas compartidas |
 | Crear observaciones | Sí | Sí | No | No | No | No |
 | Editar o eliminar observaciones | Todas | Solo las que escribió | No | No | No | No |
-| Ver trazabilidad de posiciones y gráficas | Sí | Sí | No | No | No | No |
+| Ver trazabilidad de posiciones y gráficas | Sí | Sí | No | No | No | Solo su Evolución |
 | Cambiar la posición | Sí | Sí | No | No | No | No |
 | Ver y subir videos | Sí | Sí | No | No | No | No |
 | Eliminar videos | Todos | Solo los que subió | No | No | No | No |
@@ -104,6 +104,7 @@ La posición y la categoría se asignan al confirmar la inscripción. Después, 
 | `PATCH /players/{id}/position/` | Cambiar solo la posición (`{"position": "Defensa"}`, texto de máximo 30 caracteres, igual que al confirmar). Responde 422 si no está confirmado | admin, entrenador a cargo |
 | `GET /players/{id}/history/?kind=position` | Cambios guardados (10 por página). El perfil pide solo `position`; `kind` también acepta `registration`, `category` y `evaluation` | admin, entrenador a cargo |
 | `GET /players/{id}/performance/` | Datos de las dos gráficas | admin, entrenador a cargo |
+| `GET /players/me/performance/` | Su propia evolución | deportista |
 | `GET, POST /players/{id}/videos/` | Listar y subir (`multipart`, campo `video`) | admin, entrenador a cargo |
 | `DELETE /players/{id}/videos/{video}/` | Eliminar | admin, quien lo subió |
 
