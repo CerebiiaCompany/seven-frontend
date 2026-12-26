@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { isAxiosError } from "axios";
 import api from "@/lib/api";
+import { needsGroup, NO_CATEGORY_GROUP } from "@/lib/categoryGroup";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -12,23 +13,13 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { toast } from "@/hooks/use-toast";
 import { CheckCircle2, Clock, FileText, Search, XCircle, RefreshCw } from "lucide-react";
 import { RegistrationDetailDialog } from "@/components/RegistrationDetailDialog";
+import { CategoryGroupFields } from "@/components/player/CategoryGroupFields";
 import { useAuth } from "@/contexts/AuthContext";
 import { playerPositions, type ApiPaymentStanding, type ApiPlayer } from "@/pages/Players";
 
 type RegistrationStatus = ApiPlayer["status"];
 
-interface NamedRef {
-  id: string;
-  name: string;
-}
-
 type Registration = ApiPlayer;
-
-interface CategoryOption {
-  id: string;
-  name: string;
-  groups: NamedRef[];
-}
 
 const STATUS_META: Record<RegistrationStatus, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }> = {
   pending: { label: "Pendiente", variant: "secondary" },
@@ -75,13 +66,9 @@ export function RegistrationsPanel() {
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>("all");
 
   const [confirming, setConfirming] = useState<Registration | null>(null);
-  const [form, setForm] = useState({ categoryId: "", groupId: "", position: "Mediocampista", note: "" });
+  const [form, setForm] = useState({ team: NO_CATEGORY_GROUP, position: "Mediocampista", note: "" });
   const [saving, setSaving] = useState(false);
   const [viewingId, setViewingId] = useState<string | null>(null);
-
-  const [categories, setCategories] = useState<CategoryOption[]>([]);
-  const [categoriesLoading, setCategoriesLoading] = useState(false);
-  const [categoriesError, setCategoriesError] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -110,19 +97,6 @@ export function RegistrationsPanel() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
-
-  const loadCategories = useCallback(async () => {
-    setCategoriesLoading(true);
-    setCategoriesError(false);
-    try {
-      const { data } = await api.get<CategoryOption[]>("/categories/");
-      setCategories(data);
-    } catch {
-      setCategoriesError(true);
-    } finally {
-      setCategoriesLoading(false);
-    }
-  }, []);
 
   const filtered = useMemo(
     () =>
@@ -168,20 +142,14 @@ export function RegistrationsPanel() {
   };
 
   const openConfirm = (row: Registration) => {
-    setForm({ categoryId: "", groupId: "", position: "Mediocampista", note: "" });
+    setForm({ team: NO_CATEGORY_GROUP, position: "Mediocampista", note: "" });
     setConfirming(row);
-    loadCategories();
   };
-
-  const selectedCategory = useMemo(
-    () => categories.find((c) => c.id === form.categoryId) ?? null,
-    [categories, form.categoryId]
-  );
 
   const confirmRegistration = async () => {
     if (!confirming) return;
-    if (!form.categoryId) { toast({ title: "Selecciona una categoría", variant: "destructive" }); return; }
-    if (selectedCategory && selectedCategory.groups.length > 0 && !form.groupId) {
+    if (!form.team.category) { toast({ title: "Selecciona una categoría", variant: "destructive" }); return; }
+    if (needsGroup(form.team)) {
       toast({ title: "Selecciona un grupo", variant: "destructive" });
       return;
     }
@@ -190,8 +158,8 @@ export function RegistrationsPanel() {
     setSaving(true);
     try {
       const { data } = await api.post<Registration>(`/players/${confirming.id}/confirm/`, {
-        category_id: form.categoryId,
-        group_id: form.groupId || null,
+        category_id: form.team.category.id,
+        group_id: form.team.groupId || null,
         position: form.position,
         review_note: form.note,
       });
@@ -396,55 +364,7 @@ export function RegistrationsPanel() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 pt-1">
-            <div>
-              <Label>Categoría</Label>
-              {categoriesError ? (
-                <div className="flex items-center justify-between gap-3 mt-1.5">
-                  <p className="text-xs text-destructive">No se pudieron cargar las categorías.</p>
-                  <Button size="sm" variant="outline" onClick={loadCategories}>Reintentar</Button>
-                </div>
-              ) : (
-                <Select
-                  value={form.categoryId}
-                  onValueChange={(v) => setForm((f) => ({ ...f, categoryId: v, groupId: "" }))}
-                  disabled={categoriesLoading || categories.length === 0}
-                >
-                  <SelectTrigger>
-                    <SelectValue
-                      placeholder={
-                        categoriesLoading
-                          ? "Cargando categorías..."
-                          : categories.length === 0
-                          ? "No hay categorías creadas"
-                          : "Selecciona una categoría"
-                      }
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {categories.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              )}
-            </div>
-
-            <div>
-              <Label>Grupo</Label>
-              {!selectedCategory ? (
-                <Select disabled value="">
-                  <SelectTrigger><SelectValue placeholder="Selecciona primero una categoría" /></SelectTrigger>
-                  <SelectContent />
-                </Select>
-              ) : selectedCategory.groups.length === 0 ? (
-                <p className="text-xs text-muted-foreground mt-1.5">Esta categoría no tiene grupos creados.</p>
-              ) : (
-                <Select value={form.groupId} onValueChange={(v) => setForm((f) => ({ ...f, groupId: v }))}>
-                  <SelectTrigger><SelectValue placeholder="Selecciona un grupo" /></SelectTrigger>
-                  <SelectContent>
-                    {selectedCategory.groups.map((g) => <SelectItem key={g.id} value={g.id}>{g.name}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              )}
-            </div>
+            <CategoryGroupFields value={form.team} onChange={(team) => setForm((f) => ({ ...f, team }))} />
 
             <div>
               <Label>Posición inicial</Label>
