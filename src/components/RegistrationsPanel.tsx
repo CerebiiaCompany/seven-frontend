@@ -159,7 +159,7 @@ export function RegistrationsPanel() {
         review_note: form.note,
       });
       setRows((prev) => prev.map((r) => (r.id === confirming.id ? data : r)));
-      toast({ title: "Deportista confirmado", description: `${confirming.full_name} ya está habilitado como jugador activo.` });
+      toast({ title: "Deportista confirmado", description: `${confirming.full_name} quedará activo cuando haga su primer pago.` });
       setConfirming(null);
     } catch (error) {
       const detail = isAxiosError(error)
@@ -355,7 +355,7 @@ export function RegistrationsPanel() {
           <DialogHeader>
             <DialogTitle>Confirmar deportista</DialogTitle>
             <DialogDescription>
-              Asigna la categoría, el grupo y la posición inicial de {confirming?.full_name}. Pasará de pendiente a confirmado y quedará habilitado como jugador activo.
+              Asigna la categoría, el grupo y la posición inicial de {confirming?.full_name}. Pasará a confirmado, y quedará activo cuando se le asigne la fecha de pago en Pagos y pague matrícula y mensualidad.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 pt-1">
