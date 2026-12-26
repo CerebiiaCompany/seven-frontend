@@ -8,7 +8,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import {
   UserCog, Plus, Search, BookOpen, Dumbbell,
   Clock, Users, ChevronRight, Target, Layers,
@@ -22,7 +21,7 @@ import { ExerciseDetailDialog } from "@/components/ExerciseDetailDialog";
 import { NewExerciseDialog } from "@/components/NewExerciseDialog";
 import { useAuth } from "@/contexts/AuthContext";
 import {
-  ApiExercise, EXERCISE_CATEGORIES, categoryLabel, intensityLabel, intensityColor,
+  ApiExercise, categoryLabel, intensityLabel, intensityColor,
   PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor,
 } from "@/lib/exercises";
 
@@ -64,7 +63,6 @@ const Coaches = () => {
   // Metodologías visibles para este rol: el psicólogo solo la psicológica,
   // el entrenador las otras tres, el admin todas (misma regla que el backend).
   const allowedMethodologies = useMemo(() => allowedMethodologiesFor(user?.role), [user?.role]);
-  const allowedExerciseCategories = EXERCISE_CATEGORIES.filter((c) => allowedMethodologies.includes(c.value));
   const canCreateExercises = allowedMethodologies.length > 0;
   const [staff, setStaff] = useState<ApiCoach[]>([]);
   const [cardViewerId, setCardViewerId] = useState<string | null>(null);
@@ -73,7 +71,6 @@ const Coaches = () => {
   // Ejercicio abierto en el detalle ("Ver más info").
   const [detailExercise, setDetailExercise] = useState<ApiExercise | null>(null);
   const [search, setSearch] = useState("");
-  const [showNewMethodology, setShowNewMethodology] = useState(false);
   const [showNewExercise, setShowNewExercise] = useState(false);
   const [activeTab, setActiveTab] = useState("methodologies");
   const [showNewStaff, setShowNewStaff] = useState(false);
@@ -250,11 +247,6 @@ const Coaches = () => {
 
           {/* Methodologies */}
           <TabsContent value="methodologies">
-            <div className="flex justify-end mb-4">
-              <Button size="sm" className="gap-1.5 text-xs" onClick={() => setShowNewMethodology(true)}>
-                <Plus className="w-3.5 h-3.5" />Nueva Metodología
-              </Button>
-            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {methodologies
                 .filter((m) => allowedMethodologies.includes(m.category))
@@ -323,30 +315,6 @@ const Coaches = () => {
           </TabsContent>
         </Tabs>
       </div>
-
-      {/* New Methodology Dialog */}
-      <Dialog open={showNewMethodology} onOpenChange={setShowNewMethodology}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><BookOpen className="w-5 h-5 text-primary" />Nueva Metodología</DialogTitle>
-            <DialogDescription>Define la estructura de tu plan de entrenamiento</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 pt-2">
-            <div><label className="text-xs font-medium text-foreground mb-1 block">Nombre</label><Input placeholder="Ej: Periodización Táctica Avanzada" /></div>
-            <div><label className="text-xs font-medium text-foreground mb-1 block">Categoría</label>
-              <select className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground">
-                {allowedExerciseCategories.map((c) => <option key={c.value}>{c.label}</option>)}
-              </select>
-            </div>
-            <div><label className="text-xs font-medium text-foreground mb-1 block">Descripción</label><Textarea placeholder="Objetivos y enfoque de la metodología..." rows={3} /></div>
-            <div className="grid grid-cols-2 gap-3">
-              <div><label className="text-xs font-medium text-foreground mb-1 block">Fases</label><Input type="number" placeholder="4" /></div>
-              <div><label className="text-xs font-medium text-foreground mb-1 block">Ejercicios estimados</label><Input type="number" placeholder="24" /></div>
-            </div>
-            <Button className="w-full gap-2" onClick={() => setShowNewMethodology(false)}><Plus className="w-4 h-4" />Crear Metodología</Button>
-          </div>
-        </DialogContent>
-      </Dialog>
 
       <NewExerciseDialog
         open={showNewExercise}
