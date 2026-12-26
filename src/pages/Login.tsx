@@ -32,13 +32,6 @@ const DOCUMENT_TYPES = [
   { value: "otro", label: "Otro" },
 ];
 
-const MODALITIES = [
-  { value: "futbol_7", label: "Fútbol 7" },
-  { value: "futbol_11", label: "Fútbol 11" },
-  { value: "futsal", label: "Fútbol sala / Futsal" },
-  { value: "otro", label: "Otra" },
-];
-
 const SHIRT_SIZES = ["XS", "S", "M", "L", "XL", "XXL", "6", "8", "10", "12", "14", "16"];
 
 type AthleteForm = {
@@ -54,7 +47,6 @@ type AthleteForm = {
   shirt_size: string;
   has_previous_club: string; // "true" | "false" | ""
   previous_club: string;
-  modality: string;
   guardian_name: string;
   guardian_relationship: string;
   guardian_phone: string;
@@ -82,7 +74,6 @@ const emptyForm: AthleteForm = {
   shirt_size: "",
   has_previous_club: "",
   previous_club: "",
-  modality: "",
   guardian_name: "",
   guardian_relationship: "",
   guardian_phone: "",
@@ -226,7 +217,6 @@ export default function Login() {
           shirt_size: form.shirt_size,
           has_previous_club: form.has_previous_club === "" ? null : form.has_previous_club === "true",
           previous_club: form.previous_club.trim(),
-          modality: form.modality,
           guardian_name: form.guardian_name.trim(),
           guardian_relationship: form.guardian_relationship,
           guardian_phone: form.guardian_phone.trim(),
@@ -441,16 +431,7 @@ export default function Login() {
                 <div className="pt-2">
                   <p className="text-xs font-semibold uppercase tracking-wide text-primary">Historial deportivo</p>
                 </div>
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div className="space-y-2">
-                    <Label htmlFor="modality">Modalidad</Label>
-                    <Select value={form.modality} onValueChange={(value) => set("modality", value)}>
-                      <SelectTrigger id="modality" className="h-11"><SelectValue placeholder="Selecciona" /></SelectTrigger>
-                      <SelectContent>
-                        {MODALITIES.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
-                  </div>
+                <div className="space-y-4">
                   <div className="space-y-2">
                     <Label>¿Ha participado en otro club?</Label>
                     <div className="flex gap-3 pt-1">
@@ -465,7 +446,7 @@ export default function Login() {
                     </div>
                   </div>
                   {form.has_previous_club === "true" && (
-                    <div className="space-y-2 sm:col-span-2">
+                    <div className="space-y-2">
                       <Label htmlFor="previous-club">Nombre del club anterior</Label>
                       <Input id="previous-club" className="h-11" value={form.previous_club} onChange={(event) => set("previous_club", event.target.value)} placeholder="Nombre del club" maxLength={120} />
                     </div>
