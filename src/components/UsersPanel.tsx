@@ -215,7 +215,7 @@ export function UsersPanel() {
 
   const copyCredentials = async () => {
     if (!credentials) return;
-    const text = `Bienvenido a Soccer Future.\n\nCorreo: ${credentials.email}\nContraseña temporal: ${credentials.password}\n\nInicia sesión y cambia tu contraseña cuando ingreses por primera vez.`;
+    const text = `Bienvenido a Soccer Future Data.\n\nCorreo: ${credentials.email}\nContraseña temporal: ${credentials.password}\n\nInicia sesión y cambia tu contraseña cuando ingreses por primera vez.`;
     await navigator.clipboard.writeText(text);
     toast({ title: "Credenciales copiadas." });
   };

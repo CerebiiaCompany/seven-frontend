@@ -125,10 +125,10 @@ export function SidebarNav({ collapsed = false, onNavigate }: SidebarContentProp
 export function SidebarBrand({ collapsed = false }: { collapsed?: boolean }) {
   return (
     <div className="flex items-center gap-3 px-4 h-16 border-b" style={{ borderColor: "hsl(var(--sidebar-border))" }}>
-      <img src="/icon.png" alt="Soccer Future" className="w-11 h-11 flex-shrink-0 object-contain" />
+      <img src="/icon.png" alt="Soccer Future Data" className="w-11 h-11 flex-shrink-0 object-contain" />
       {!collapsed && (
         <div className="min-w-0">
-          <p className="text-sm font-display font-bold text-foreground">Soccer Future</p>
+          <p className="text-sm font-display font-bold text-foreground">Soccer Future Data</p>
           <p className="text-[10px] font-medium uppercase text-primary">Seven Soccer Club</p>
         </div>
       )}

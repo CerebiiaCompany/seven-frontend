@@ -42,9 +42,9 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
           className="lg:hidden sticky top-0 z-40 flex items-center gap-2 h-14 px-4 border-b"
           style={{ background: "hsl(var(--sidebar-bg))", borderColor: "hsl(var(--sidebar-border))" }}
         >
-          <img src="/icon.png" alt="Soccer Future" className="w-7 h-7 flex-shrink-0 object-contain" />
+          <img src="/icon.png" alt="Soccer Future Data" className="w-7 h-7 flex-shrink-0 object-contain" />
           <div className="leading-tight">
-            <span className="block text-sm font-display font-bold text-foreground">Soccer Future</span>
+            <span className="block text-sm font-display font-bold text-foreground">Soccer Future Data</span>
             <span className="block text-[9px] font-medium uppercase text-primary">Seven Soccer Club</span>
           </div>
           {hasBell && (

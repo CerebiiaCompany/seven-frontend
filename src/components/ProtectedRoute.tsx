@@ -1,5 +1,5 @@
 import { Navigate, useLocation } from "react-router-dom";
-import { LoaderCircle, Zap } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { canAccessPath, homePathFor } from "@/lib/access";
 
@@ -11,9 +11,7 @@ export function ProtectedRoute({ children }: { children: React.ReactNode }) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background">
         <div className="flex flex-col items-center gap-4 text-muted-foreground">
-          <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-primary shadow-[0_0_24px_hsl(var(--primary)/0.3)]">
-            <Zap className="h-6 w-6 text-primary-foreground" />
-          </div>
+          <img src="/icon.png" alt="Escudo de Seven Soccer Club" className="h-24 w-24 object-contain" />
           <LoaderCircle className="h-5 w-5 animate-spin text-primary" />
           <span className="text-sm">Preparando tu espacio...</span>
         </div>

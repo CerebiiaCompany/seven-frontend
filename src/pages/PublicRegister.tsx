@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { CheckCircle2, Loader2, Zap } from "lucide-react";
+import { CheckCircle2, Loader2 } from "lucide-react";
 import { getPublicForm, submitPublicForm, type PublicForm } from "@/lib/forms";
 import { toast } from "@/hooks/use-toast";
 
@@ -93,10 +93,8 @@ const PublicRegister = () => {
     <div className="min-h-screen bg-gradient-to-br from-primary/5 via-background to-background py-10 px-4">
       <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto">
         <div className="flex items-center gap-2 justify-center mb-6">
-          <div className="w-8 h-8 rounded-lg bg-primary flex items-center justify-center">
-            <Zap className="w-4 h-4 text-primary-foreground" />
-          </div>
-          <span className="font-display font-bold text-foreground">Soccer Future</span>
+          <img src="/icon.png" alt="Escudo de Seven Soccer Club" className="h-14 w-14 object-contain" />
+          <span className="font-display font-bold text-foreground">Soccer Future Data</span>
         </div>
         <div className="glass-card p-6 md:p-8">
           <h1 className="text-2xl font-display font-bold text-foreground mb-2">{form.title}</h1>
