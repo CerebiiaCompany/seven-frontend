@@ -5,6 +5,10 @@ import { apiErrorMessage } from "@/lib/apiError";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "@/hooks/use-toast";
@@ -19,7 +23,6 @@ interface CategoryRow {
   id: string;
   name: string;
   age_range: string;
-  fee: number;
   groups: CategoryGroup[];
 }
 
@@ -65,14 +68,13 @@ export function CategoriesPanel() {
 
   const persist = async (
     id: string,
-    patch: Partial<{ name: string; age_range: string; fee: number; groups: string[] }>,
+    patch: Partial<{ name: string; age_range: string; groups: string[] }>,
   ) => {
     const current = rows.find((r) => r.id === id);
     if (!current) return;
     const payload = {
       name: patch.name ?? current.name,
       age_range: patch.age_range ?? current.age_range,
-      fee: patch.fee ?? current.fee,
       groups: patch.groups ?? current.groups.map((g) => g.name),
     };
     try {
@@ -91,7 +93,7 @@ export function CategoriesPanel() {
   const createCategory = async () => {
     try {
       const { data } = await api.post<CategoryRow>("/categories/", {
-        name: nextName(rows), age_range: "", fee: 0, groups: [],
+        name: nextName(rows), age_range: "", groups: [],
       });
       setRows((prev) => [...prev, data]);
     } catch (error) {
@@ -99,10 +101,11 @@ export function CategoriesPanel() {
     }
   };
 
-  const deleteCategory = async (id: string) => {
+  const deleteCategory = async ({ id, name }: CategoryRow) => {
     try {
       await api.delete(`/categories/${id}/`);
       setRows((prev) => prev.filter((r) => r.id !== id));
+      toast({ title: `Categoría "${name}" eliminada` });
     } catch (error) {
       toast({ title: apiErrorMessage(error, "No se pudo eliminar la categoría"), variant: "destructive" });
     }
@@ -137,7 +140,7 @@ export function CategoriesPanel() {
         <div>
           <h3 className="font-semibold">Categorías del club</h3>
           <p className="text-xs text-muted-foreground">
-            Define los grupos por edad, su mensualidad y sus divisiones (A, B, C...)
+            Define los grupos por edad y sus divisiones (A, B, C...)
           </p>
         </div>
         <Button variant="outline" className="gap-2 w-full sm:w-auto" onClick={createCategory}>
@@ -153,7 +156,7 @@ export function CategoriesPanel() {
         <div className="space-y-3">
           {rows.map((c) => (
             <div key={c.id} className="p-3 rounded-lg border space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_1fr_auto] gap-2 sm:gap-3 sm:items-end">
+              <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 sm:gap-3 sm:items-end">
                 <div>
                   <Label className="text-xs">Nombre</Label>
                   <Input
@@ -171,22 +174,41 @@ export function CategoriesPanel() {
                     onBlur={() => persist(c.id, { age_range: c.age_range })}
                   />
                 </div>
-                <div>
-                  <Label className="text-xs">Mensualidad</Label>
-                  <Input
-                    type="number"
-                    value={c.fee}
-                    onChange={(e) => setLocal(c.id, { fee: Number(e.target.value) })}
-                    onBlur={() => persist(c.id, { fee: c.fee })}
-                  />
-                </div>
-                <Button
-                  variant="ghost" size="icon"
-                  className="text-destructive justify-self-end"
-                  onClick={() => deleteCategory(c.id)}
-                >
-                  <Trash2 className="w-4 h-4" />
-                </Button>
+                <AlertDialog>
+                  <AlertDialogTrigger asChild>
+                    <Button
+                      variant="ghost" size="icon"
+                      className="text-destructive justify-self-end"
+                      aria-label={`Eliminar categoría ${c.name}`}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </Button>
+                  </AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>¿Eliminar la categoría "{c.name}"?</AlertDialogTitle>
+                      <AlertDialogDescription asChild>
+                        <div className="space-y-2">
+                          <p>Es definitivo: se borra con sus grupos y no se puede recuperar.</p>
+                          <ul className="list-disc space-y-1 pl-5">
+                            <li>Sus deportistas quedan sin categoría ni grupo. Conservan sus pagos, asistencias y evaluaciones.</li>
+                            <li>Sus entrenadores dejan de tenerla asignada.</li>
+                            <li>Sus eventos y pizarras se conservan sin categoría.</li>
+                          </ul>
+                        </div>
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>Cancelar</AlertDialogCancel>
+                      <AlertDialogAction
+                        className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                        onClick={() => deleteCategory(c)}
+                      >
+                        Eliminar definitivamente
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
               </div>
 
               <div>

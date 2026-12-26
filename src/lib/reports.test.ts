@@ -56,10 +56,10 @@ describe("filas del Excel", () => {
     const cell = { expected: 300, collected: 100, overdue: 150, upcoming: 50, rate: 33 };
     const data: CollectionsReport = {
       totals: { ...cell, overdue_players: 1 }, by_month: [], by_category: [],
-      rows: [{ month: "2026-01", name: "Sub-12", fee: 100, ...cell }], without_month: { count: 0, amount: 0 },
+      rows: [{ month: "2026-01", name: "Sub-12", ...cell }], without_month: { count: 0, amount: 0 },
     };
     const excel = toExcel({ kind: "collections", data }, []);
-    expect(excel.rows).toEqual([["Ene 2026", "Sub-12", 100, 300, 100, 150, 50, 33]]);
+    expect(excel.rows).toEqual([["Ene 2026", "Sub-12", 300, 100, 150, 50, 33]]);
     expect(excel.rows[0]).toHaveLength(excel.columns.length);
   });
 

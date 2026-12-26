@@ -90,11 +90,13 @@ function eventFullDate(iso: string) {
 
 type Goal = { label: string; current: number; total: number };
 
-type PaymentState = "al_dia" | "pendiente" | "atrasado";
+type PaymentState = "al_dia" | "pendiente" | "atrasado" | "por_activar";
 
 /** Respuesta de GET /payments/me/status/ (reglas calculadas en el backend) */
 interface PaymentStatusDto {
   state: PaymentState;
+  /** Por qué está inactivo; vacío si está activo */
+  reason: string;
   currency: string;
   monthly_fee_in_cents: number;
   amount_due_in_cents: number;
@@ -109,9 +111,12 @@ interface PaymentStatusDto {
   pending_custom?: PendingCharge[];
 }
 
-/** Cobro enviado por el club y por pagar; `in_progress` = Wompi aún no lo confirma */
+/**
+ * Cobro por pagar; `in_progress` = Wompi aún no lo confirma. `id` es null en una
+ * matrícula que ya toca y el club no ha enviado: el cobro se crea al pagarla.
+ */
 interface PendingCharge {
-  id: string; concept: string; period: string; amount_in_cents: number;
+  id: string | null; concept: string; period: string; amount_in_cents: number;
   status: OwnPaymentDto["status"]; in_progress: boolean;
 }
 
@@ -149,6 +154,7 @@ function periodName(period: string) {
 const PAYMENT_STATE_UI: Record<PaymentState, { label: string; box: string; text: string; icon: typeof CheckCircle2 }> = {
   al_dia: { label: "Al día", box: "bg-primary/10 border-primary/20", text: "text-primary", icon: CheckCircle2 },
   pendiente: { label: "Pendiente de pago", box: "bg-[hsl(var(--kpi-amber))]/10 border-[hsl(var(--kpi-amber))]/30", text: "text-[hsl(var(--kpi-amber))]", icon: Clock },
+  por_activar: { label: "Por activar", box: "bg-[hsl(var(--kpi-amber))]/10 border-[hsl(var(--kpi-amber))]/30", text: "text-[hsl(var(--kpi-amber))]", icon: Clock },
   atrasado: { label: "Atrasado", box: "bg-destructive/10 border-destructive/30", text: "text-destructive", icon: AlertTriangle },
 };
 
@@ -198,7 +204,7 @@ const initialGoals: Goal[] = [
   { label: "Pases completados", current: 87, total: 100 },
 ];
 
-const chargeCardId = (paymentId?: string) => `cobro-${paymentId}`;
+const chargeCardId = (paymentId?: string | null) => `cobro-${paymentId}`;
 
 function PendingChargeCard({ charge, icon: Icon, hint, paying, disabled, onPay }: {
   charge: PendingCharge;
@@ -283,11 +289,11 @@ export default function Family() {
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatusDto | null>(null);
   const [paymentStatusLoading, setPaymentStatusLoading] = useState(true);
   const [paymentStatusError, setPaymentStatusError] = useState(false);
-  /** Lo que se está pagando: "monthly" o el id del cobro */
+  /** Lo que se está pagando: "monthly", "enrollment" o el id del cobro */
   const [paying, setPaying] = useState<string | null>(null);
   const pendingEnrollment = paymentStatus?.pending_enrollment;
   const pendingCustom = paymentStatus?.pending_custom ?? [];
-  const pendingEnrollmentIdRef = useRef<string>();
+  const pendingEnrollmentIdRef = useRef<string | null>();
   pendingEnrollmentIdRef.current = pendingEnrollment?.id;
   const paymentCardRef = useRef<HTMLDivElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -738,8 +744,8 @@ export default function Family() {
         {pendingEnrollment && (
           <PendingChargeCard
             charge={pendingEnrollment} icon={GraduationCap} hint="Págala"
-            paying={paying === pendingEnrollment.id} disabled={!!paying}
-            onPay={() => pay(pendingEnrollment.id, "/payments/me/enrollment-checkout/")}
+            paying={paying === "enrollment"} disabled={!!paying}
+            onPay={() => pay("enrollment", "/payments/me/enrollment-checkout/")}
           />
         )}
         {pendingCustom.map((charge) => (
@@ -970,10 +976,12 @@ export default function Family() {
                         <StateIcon className={cn("w-4 h-4", ui.text)} />
                         <span className={cn("text-sm font-semibold", ui.text)}>{ui.label}</span>
                       </div>
-                      {paymentStatus.state === "al_dia" ? (
+                      {paymentStatus.reason && <p className="mb-1 text-xs">{paymentStatus.reason}</p>}
+                      {paymentStatus.amount_due_in_cents === 0 ? (
                         <p className="text-xs text-muted-foreground">
                           {paymentStatus.next_due
                             ? `Próximo pago: ${paymentDate(paymentStatus.next_due.due_date)} • ${moneyFromCents(paymentStatus.monthly_fee_in_cents)}`
+                            : paymentStatus.state === "por_activar" && !pendingEnrollment ? "El club te asignará la fecha y los valores de pago."
                             : pendingEnrollment || pendingCustom.length ? "No tienes mensualidades pendientes." : "No tienes pagos pendientes."}
                         </p>
                       ) : (

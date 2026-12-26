@@ -37,7 +37,7 @@ export interface Player {
   guardian?: string;
   city?: string;
   photo?: string | null;
-  // Paz y salvo (solo confirmados): "inactive" = en mora (mensualidades vencidas).
+  // Paz y salvo (solo confirmados): "inactive" = en mora o sin el primer pago.
   standing?: PlayerStanding | null;
   standingReason?: string;
   // Ficha completa de inscripción: solo viene de `fetchPlayer` (detalle) y
@@ -89,7 +89,7 @@ export interface PlayerDetails {
 /** Paz y salvo calculado en el backend (`PlayerPaymentStatusService.paz_y_salvo`); solo confirmados. */
 export interface ApiPaymentStanding {
   paz_y_salvo: boolean;
-  payment_state: "al_dia" | "pendiente" | "atrasado";
+  payment_state: "al_dia" | "pendiente" | "atrasado" | "por_activar";
   reason: string;
   overdue_periods: string[];
 }
@@ -200,7 +200,7 @@ const mapApiPlayer = (r: ApiPlayer): Player => ({
   standingReason: r.payment_standing?.reason || undefined,
 });
 
-/** Activo salvo que el backend indique mora (mismo criterio que RegistrationsPanel). */
+/** Activo salvo que el backend indique que no está a paz y salvo (mismo criterio que RegistrationsPanel). */
 export const isInactivePlayer = (p: Pick<Player, "standing">) => p.standing === "inactive";
 
 // Trae un deportista puntual desde el backend (no depende de haber pasado

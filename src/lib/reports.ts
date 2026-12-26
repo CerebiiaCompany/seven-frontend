@@ -36,8 +36,8 @@ interface Money {
 export interface CollectionsReport {
   totals: Money & { overdue_players: number };
   by_month: (Money & { month: string })[];
-  by_category: (Money & { name: string; fee: number; overdue_players: number })[];
-  rows: (Money & { month: string; name: string; fee: number })[];
+  by_category: (Money & { name: string; without_fee: number; overdue_players: number })[];
+  rows: (Money & { month: string; name: string })[];
   without_month: { count: number; amount: number };
 }
 
@@ -178,14 +178,14 @@ export const toExcel = (report: ReportResult, filters: string[]): ExcelReport =>
     const { totals, rows } = report.data;
     return {
       title: "Reporte de recaudo de mensualidades", sheet: "Recaudo", filePrefix: "recaudo", filters,
-      count: `Recaudo ${percent(totals.rate)} · Meses sin pagar con la mensualidad actual`,
+      count: `Recaudo ${percent(totals.rate)} · Meses sin pagar con la mensualidad actual de cada deportista`,
       columns: [
-        { header: "Mes" }, { header: "Categoría" }, { header: "Mensualidad actual", type: "money" },
+        { header: "Mes" }, { header: "Categoría" },
         { header: "Esperado", type: "money", total: true }, { header: "Cobrado", type: "money", total: true },
         { header: "En mora", type: "money", total: true }, { header: "Por vencer", type: "money", total: true },
         { header: "% recaudo", type: "percent" },
       ],
-      rows: rows.map((r) => [monthLabel(r.month), r.name, r.fee, r.expected, r.collected, r.overdue, r.upcoming, r.rate ?? "—"]),
+      rows: rows.map((r) => [monthLabel(r.month), r.name, r.expected, r.collected, r.overdue, r.upcoming, r.rate ?? "—"]),
     };
   }
   const { totals, by_month, by_category, by_city, by_age } = report.data;

@@ -22,16 +22,29 @@ vi.mock("@/components/ui/select", () => ({
   SelectContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   SelectItem: ({ value, children }: { value: string; children: React.ReactNode }) => <option value={value}>{children}</option>,
 }));
-vi.mock("@/lib/api", () => ({ default: { get: vi.fn(), post: vi.fn() } }));
+vi.mock("@/lib/api", () => ({ default: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }));
 
 const FEE = 100000;
 const now = new Date();
-// Inscrito el mes pasado: debe al menos una mensualidad.
-const enrolled = new Date(now.getFullYear(), now.getMonth() - 1, 1, 12).toISOString();
+// Paga desde el mes pasado: debe al menos una mensualidad.
+const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const enrolled = iso(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+const YEAR = String(now.getFullYear());
+
+/** Fecha, valores y estado como los calcula el backend; por defecto debe la matrícula de este año */
+const billingOf = (first: string, extra: object = {}) => ({
+  first_payment_date: first, enrollment_fee: 250000, monthly_fee: FEE, awaiting_first_payment: false,
+  next_enrollment: { period: YEAR, due_date: `${YEAR}-01-01`, overdue: false, chargeable: true }, ...extra,
+});
+const standingOf = (state: string, reason = "") => ({
+  paz_y_salvo: state === "al_dia" || state === "pendiente", payment_state: state, reason, overdue_periods: [],
+});
 
 const makePlayer = (n: number) => ({
   id: `p${n}`, full_name: `Deportista ${n}`, document_id: String(n), guardian_name: "", guardian_phone: "",
-  category: { id: "c", name: "Sub-14", fee: FEE }, status: "confirmed", created_at: enrolled,
+  category: { id: "c", name: "Sub-14" }, status: "confirmed", created_at: `${enrolled}T12:00:00Z`,
+  billing: billingOf(enrolled, { next_enrollment: { period: enrolled.slice(0, 4), due_date: enrolled, overdue: false, chargeable: true } }),
+  payment_standing: standingOf("atrasado", "En mora"),
 });
 
 let total = 0;
@@ -66,7 +79,7 @@ describe("Pagos con muchos deportistas", () => {
     render(<Payments />, { wrapper: MemoryRouter });
 
     await waitFor(() => expect(kpi("Deportistas en mora")).toHaveTextContent(`${count} / ${count}`), { timeout: 10000 });
-    expect(kpi(`Sin matrícula ${now.getFullYear()}`)).toHaveTextContent(String(count));
+    expect(kpi("Matrícula pendiente")).toHaveTextContent(String(count));
     const params = vi.mocked(api.get).mock.calls.filter(([url]) => url === "/players/").map(([, c]) => c?.params as { status: string });
     expect(params.every((p) => p.status === "confirmed")).toBe(true);
 
@@ -114,7 +127,6 @@ describe("Pagos con muchos deportistas", () => {
 });
 
 describe("Aviso de mora por tipo", () => {
-  const YEAR = String(now.getFullYear());
   let seq = 0;
   /** Los cobros más nuevos van después: `seq` ordena `created_at` */
   const charge = (n: number, type: string, status: string, pesos: number, extra = {}) => ({
@@ -127,12 +139,15 @@ describe("Aviso de mora por tipo", () => {
   /** `debtors`: cuántos de los primeros deportistas deben mensualidades (a los demás aún no les vence) */
   const show = async (debtors: number, charges: ReturnType<typeof charge>[], count = 4) => {
     // Primera mensualidad aún sin vencer
-    const notDueYet = new Date(Date.now() + 2 * 86400000).toISOString();
+    const notDueYet = iso(new Date(Date.now() + 2 * 86400000));
     vi.mocked(api.get).mockImplementation(async (url) => ({
       data: {
         next: null,
         results: url === "/players/"
-          ? Array.from({ length: count }, (_, i) => ({ ...makePlayer(i + 1), created_at: i < debtors ? enrolled : notDueYet }))
+          ? Array.from({ length: count }, (_, i) => (i < debtors ? makePlayer(i + 1) : {
+            ...makePlayer(i + 1), payment_standing: standingOf("al_dia"),
+            billing: billingOf(notDueYet, { next_enrollment: { period: notDueYet.slice(0, 4), due_date: notDueYet, overdue: false, chargeable: true } }),
+          }))
           : [...charges].reverse(),
       },
     }));
@@ -160,10 +175,10 @@ describe("Aviso de mora por tipo", () => {
     expect(notice()).toHaveTextContent("1 deportista en mora");
   });
 
-  it("solo matrículas: sin cobro enviado no hay monto", async () => {
+  it("solo matrículas: sin cobro enviado ni vencer no hay monto", async () => {
     await show(0, [charge(1, "enrollment", "pending", 250000), charge(2, "enrollment", "declined", 200000)]);
     expect(blocks()).toEqual(["Matrículas2 deportistas · $450.000Notificar"]);
-    expect(kpi(`Sin matrícula ${YEAR}`)).toHaveTextContent("4");
+    expect(kpi("Matrícula pendiente")).toHaveTextContent("4");
   });
 
   it("solo personalizados: suma cada cobro y cuenta al deportista una vez", async () => {
@@ -182,8 +197,8 @@ describe("Aviso de mora por tipo", () => {
     expect(notice()).toHaveTextContent(`Total: ${total}`);
     const monthly = Number(blocks()[0]!.match(/\$([\d.]+)/)![1].replace(/\./g, ""));
     expect(Number(total.replace(/\D/g, ""))).toBe(monthly + 380000);
-    // El estado de Membresías sigue siendo solo de mensualidades
-    expect(screen.getAllByText("En mora", { ignore: "option" })).toHaveLength(1);
+    // El estado de Membresías es el del backend: un cobro sin vencer no pone en mora
+    expect(screen.getAllByText("En mora", { selector: ".inline-flex" })).toHaveLength(1);
   });
 
   it("un reintento no se cobra dos veces y lo pagado no se debe", async () => {
@@ -242,7 +257,7 @@ describe("Exportar", () => {
     const { columns, rows, filters } = exported();
     expect(columns.map((c) => c.header)).toEqual([
       "Deportista", "Documento", "Categoría", "Acudiente", "Teléfono", "Mensualidad",
-      `Matrícula ${now.getFullYear()}`, "Estado", "Meses mora", "Saldo",
+      "Matrícula", "Estado", "Meses mora", "Saldo",
     ]);
     expect(rows).toHaveLength(1);
     const months = rows[0][8] as number;
@@ -267,7 +282,6 @@ describe("Exportar", () => {
 });
 
 describe("Paginación", { timeout: 20000 }, () => {
-  const YEAR = String(now.getFullYear());
   const TABS = ["Membresías", "Matrículas", "Personalizados", "Premium", "Historial"];
   type Charge = ReturnType<typeof charge>;
   /** `n` mayor es más nuevo */
@@ -393,7 +407,7 @@ describe("Paginación", { timeout: 20000 }, () => {
   it("tarjetas, avisos y Excel cubren todos los registros desde cualquier página", async () => {
     await show();
     const summary = () => [
-      kpi("Saldo en mora"), kpi("Deportistas en mora"), kpi(`Sin matrícula ${YEAR}`), kpi("Ingresos del mes"),
+      kpi("Saldo en mora"), kpi("Deportistas en mora"), kpi("Matrícula pendiente"), kpi("Ingresos del mes"),
       screen.getByRole("region", { name: "Deuda en mora" }),
     ].map((el) => el!.textContent);
     const before = summary();
@@ -449,5 +463,91 @@ describe("Paginación", { timeout: 20000 }, () => {
     go(3);
     await payFirst(many("custom", 12));
     expect(range()).toBe("Mostrando 11–12 de 12 cobros");
+  });
+});
+
+describe("Fecha y valores por deportista", () => {
+  type TestPlayer = Omit<ReturnType<typeof makePlayer>, "billing"> & { billing: object };
+  const today = iso(now);
+  const unset = { first_payment_date: null, enrollment_fee: null, monthly_fee: null, awaiting_first_payment: true, next_enrollment: null };
+  const first = { period: YEAR, due_date: today, overdue: false, chargeable: true };
+  const player = (billing: object, state: string, reason = ""): TestPlayer =>
+    ({ ...makePlayer(1), billing, payment_standing: standingOf(state, reason) });
+
+  const show = async (initial: TestPlayer, charges: object[] = []) => {
+    const server = { player: initial };
+    vi.mocked(api.get).mockImplementation(async (url) => ({
+      data: { next: null, results: url === "/players/" ? [server.player] : charges },
+    }));
+    render(<Payments />, { wrapper: MemoryRouter });
+    await screen.findByText("Deportistas en mora");
+    return server;
+  };
+  const openTab = (name: string) => fireEvent.mouseDown(screen.getByRole("tab", { name }), { button: 0 });
+  const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+  it("recién confirmado: se le asigna la fecha y los valores, y sigue por activar", async () => {
+    const server = await show(player(unset, "por_activar", "Sin fecha de pago asignada"));
+    expect(screen.getByText("Sin fecha de pago asignada")).toBeInTheDocument();
+    expect(screen.getByText("Sin definir")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Notificar mensualidades" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Asignar fecha" }));
+    const save = screen.getByRole("button", { name: "Guardar" });
+    type("Primera fecha de pago", today);
+    type("Matrícula (COP)", "$250.000");
+    expect(save).toBeDisabled(); // falta la mensualidad: 0 se escribe, no se supone
+    type("Mensualidad (COP)", "0180000");
+
+    vi.mocked(api.put).mockImplementation(async () => {
+      const reason = "Pendiente del primer pago: matrícula y mensualidad";
+      server.player = player(billingOf(today, { monthly_fee: 180000, awaiting_first_payment: true, next_enrollment: first }), "por_activar", reason);
+      return { data: {} };
+    });
+    await act(async () => fireEvent.click(save));
+    expect(api.put).toHaveBeenCalledWith("/payments/billing/p1/", {
+      first_payment_date: today, enrollment_fee: "250000", monthly_fee: "180000",
+    });
+    expect(await screen.findByText("Pendiente del primer pago: matrícula y mensualidad")).toBeInTheDocument();
+    expect(screen.getByText("$180.000")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Fecha y valores de Deportista 1" })).toBeInTheDocument();
+  });
+
+  it("avisa de los meses que quedarían en mora con la fecha elegida", async () => {
+    await show(player({ ...unset, monthly_fee: 100000, enrollment_fee: 0 }, "por_activar"));
+    fireEvent.click(screen.getByRole("button", { name: "Asignar fecha" }));
+    type("Primera fecha de pago", iso(new Date(now.getFullYear(), now.getMonth() - 2, 1)));
+    expect(screen.getByRole("status")).toHaveTextContent(/^Quedará en mora: [23] mensualidades vencidas por \$[23]00\.000/);
+    type("Primera fecha de pago", today); // la que vence hoy no está en mora
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("registra la matrícula sin cobro previo y la cobra sin poder escribir otro valor", async () => {
+    await show(player(billingOf(today, { next_enrollment: first }), "por_activar"));
+    vi.mocked(api.post).mockResolvedValue({ data: { amount_in_cents: 25000000, method: "cash", notified: true, player: { full_name: "x" }, amount: 250000 } });
+    openTab("Matrículas");
+    fireEvent.click(screen.getAllByRole("button", { name: "Registrar pago" }).at(-1)!);
+    expect(screen.getByRole("dialog")).toHaveTextContent("$250.000");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Marcar como pagado" })));
+    expect(api.post).toHaveBeenLastCalledWith("/payments/manual/", expect.objectContaining({ player_id: "p1", enrollment: true }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Cobrar matrícula" }));
+    expect(within(screen.getByRole("dialog")).queryByRole("textbox")).not.toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Enviar notificación" })));
+    expect(api.post).toHaveBeenLastCalledWith("/payments/enrollment/", { player_id: "p1" });
+  });
+
+  it("una matrícula sin valor se puede completar pero nunca cobrar", async () => {
+    await show(player(billingOf(today, { enrollment_fee: null, next_enrollment: first }), "al_dia"));
+    openTab("Matrículas");
+    expect(screen.queryByRole("button", { name: "Cobrar matrícula" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Asignar valor" }));
+    expect(screen.getByLabelText("Matrícula (COP)")).toHaveValue("");
+  });
+
+  it("la renovación vencida sin cobro enviado cuenta como deuda", async () => {
+    await show(player(billingOf(today, { next_enrollment: { ...first, overdue: true } }), "atrasado", "En mora: matrícula vencida"));
+    expect(screen.getByRole("region", { name: "Deuda en mora" })).toHaveTextContent("Matrículas1 deportista · $250.000");
+    expect(kpi("Saldo en mora")).toHaveTextContent("$250.000");
   });
 });
