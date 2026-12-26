@@ -36,13 +36,8 @@ const FILTERS: { value: RegistrationStatus | "all"; label: string }[] = [
 
 type PaymentFilter = "all" | "active" | "inactive";
 
-/** Activo = a paz y salvo (sin mensualidades vencidas); Inactivo = en mora. */
+/** Activo = a paz y salvo; Inactivo = en mora o sin el primer pago. */
 const isActivePlayer = (r: Registration) => r.payment_standing?.paz_y_salvo !== false;
-
-const overdueLabel = (standing: ApiPaymentStanding) => {
-  const n = standing.overdue_periods.length;
-  return n > 0 ? `${n} mensualidad${n === 1 ? "" : "es"} vencida${n === 1 ? "" : "s"}` : standing.reason;
-};
 
 const PAGE_SIZE = 100;
 const MAX_PAGES = 20;
@@ -164,7 +159,7 @@ export function RegistrationsPanel() {
         review_note: form.note,
       });
       setRows((prev) => prev.map((r) => (r.id === confirming.id ? data : r)));
-      toast({ title: "Deportista confirmado", description: `${confirming.full_name} ya está habilitado como jugador activo.` });
+      toast({ title: "Deportista confirmado", description: `${confirming.full_name} quedará activo cuando haga su primer pago.` });
       setConfirming(null);
     } catch (error) {
       const detail = isAxiosError(error)
@@ -257,7 +252,7 @@ export function RegistrationsPanel() {
               </Button>
             ))}
             <p className="w-full text-xs text-muted-foreground">
-              Inactivos: deportistas en mora (con mensualidades vencidas, no están a paz y salvo).
+              Inactivos: deportistas en mora o que aún no hacen su primer pago.
             </p>
           </div>
         )}
@@ -287,7 +282,7 @@ export function RegistrationsPanel() {
                               className="text-[10px] border-destructive/40 bg-destructive/10 text-destructive"
                               title={r.payment_standing.reason}
                             >
-                              Inactivo · En mora
+                              Inactivo · {r.payment_standing.payment_state === "por_activar" ? "Por activar" : "En mora"}
                             </Badge>
                           )
                         )}
@@ -311,7 +306,7 @@ export function RegistrationsPanel() {
                         </p>
                       )}
                       {r.status === "confirmed" && r.payment_standing && !r.payment_standing.paz_y_salvo && (
-                        <p className="text-xs text-destructive mt-1">{overdueLabel(r.payment_standing)}</p>
+                        <p className="text-xs text-destructive mt-1">{r.payment_standing.reason}</p>
                       )}
                       {r.status === "rejected" && r.review_note && (
                         <p className="text-xs text-destructive mt-1">Motivo: {r.review_note}</p>
@@ -360,7 +355,7 @@ export function RegistrationsPanel() {
           <DialogHeader>
             <DialogTitle>Confirmar deportista</DialogTitle>
             <DialogDescription>
-              Asigna la categoría, el grupo y la posición inicial de {confirming?.full_name}. Pasará de pendiente a confirmado y quedará habilitado como jugador activo.
+              Asigna la categoría, el grupo y la posición inicial de {confirming?.full_name}. Pasará a confirmado, y quedará activo cuando se le asigne la fecha de pago en Pagos y pague matrícula y mensualidad.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 pt-1">

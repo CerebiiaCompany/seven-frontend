@@ -8,7 +8,7 @@ import { CategoriesPanel } from "./CategoriesPanel";
 vi.mock("@/lib/api", () => ({ default: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }));
 vi.mock("@/hooks/use-toast", () => ({ toast: vi.fn() }));
 
-const row = (name: string) => ({ id: name, name, age_range: "", fee: 0, groups: [] });
+const row = (name: string) => ({ id: name, name, age_range: "", groups: [] });
 const rejected = () => {
   const config = { headers: new AxiosHeaders() };
   const message = "ya existe una categoría con este nombre";
@@ -33,7 +33,7 @@ it.each([
   await open(...names);
   add();
   expect(await screen.findByDisplayValue(expected)).toBeInTheDocument();
-  expect(api.post).toHaveBeenCalledWith("/categories/", { name: expected, age_range: "", fee: 0, groups: [] });
+  expect(api.post).toHaveBeenCalledWith("/categories/", { name: expected, age_range: "", groups: [] });
 });
 
 it("muestra el motivo del backend al crear y al guardar", async () => {
@@ -47,4 +47,22 @@ it("muestra el motivo del backend al crear y al guardar", async () => {
   vi.mocked(toast).mockClear();
   fireEvent.blur(screen.getByDisplayValue("Sub-15"));
   await waitFor(() => expect(toast).toHaveBeenCalledWith(shown));
+});
+
+it("elimina solo tras confirmar, avisando de que es definitivo", async () => {
+  vi.mocked(api.delete).mockResolvedValue({});
+  await open("Sub-15", "Sub-13");
+  fireEvent.click(screen.getByRole("button", { name: "Eliminar categoría Sub-15" }));
+  const dialog = screen.getByRole("alertdialog");
+  expect(dialog).toHaveTextContent("Es definitivo");
+  expect(dialog).toHaveTextContent("Sus deportistas quedan sin categoría ni grupo");
+  expect(dialog).toHaveTextContent("Sus entrenadores dejan de tenerla asignada");
+  fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+  expect(api.delete).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Eliminar categoría Sub-15" }));
+  fireEvent.click(screen.getByRole("button", { name: "Eliminar definitivamente" }));
+  await waitFor(() => expect(screen.queryByDisplayValue("Sub-15")).not.toBeInTheDocument());
+  expect(api.delete).toHaveBeenCalledWith("/categories/Sub-15/");
+  expect(screen.getByDisplayValue("Sub-13")).toBeInTheDocument();
 });

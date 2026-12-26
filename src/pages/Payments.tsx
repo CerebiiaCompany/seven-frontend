@@ -14,15 +14,18 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
-  AlertTriangle, CheckCircle2, CreditCard, DollarSign,
+  AlertTriangle, CalendarCog, CheckCircle2, DollarSign,
   Banknote, Ban, FileDown, GraduationCap, History, Loader2, Mail, MessageSquare, Plus,
   Search, Send, Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/lib/api";
 import { downloadExcelReport, type ExcelReport } from "@/lib/excelReport";
+import { buildSchedule, enrollmentOwed, hasBillingGaps, pad, type PlayerBilling } from "@/lib/billing";
 import { fetchAllPages } from "@/lib/pagination";
+import { PlayerBillingDialog } from "@/components/PlayerBillingDialog";
 import { useAuth } from "@/contexts/AuthContext";
+import type { ApiPaymentStanding } from "@/pages/Players";
 import { usePagination, type PaginationState } from "@/hooks/use-pagination";
 
 // ---------------------------------------------------------------------------
@@ -32,13 +35,12 @@ import { usePagination, type PaginationState } from "@/hooks/use-pagination";
 export type PaymentType = "monthly" | "enrollment" | "custom" | "premium";
 export type PaymentStatus = "pending" | "approved" | "declined" | "voided" | "error";
 export type PaymentMethod = "wompi" | "cash" | "transfer";
-type MembershipState = "al_dia" | "mora";
+type MembershipState = "al_dia" | "mora" | "por_activar";
 
 /** Categoría embebida en el jugador */
 interface PlayerCategory {
   id: string;
   name: string;
-  fee: number;        // mensualidad en pesos
   age_range?: string;
 }
 
@@ -62,6 +64,9 @@ export interface ApiPlayer {
   position: string;
   status: string;
   created_at: string;
+  /** Fecha y valores de cobro; los calcula y valida el backend */
+  billing: PlayerBilling | null;
+  payment_standing: ApiPaymentStanding | null;
 }
 
 /** Pago del backend */
@@ -104,6 +109,8 @@ interface ManualTarget {
   player: ApiPlayer;
   /** Cobro pendiente existente (matrícula / personalizado) que se marca como pagado */
   payment?: Payment;
+  /** Matrícula que toca pagar y aún no tiene cobro: el backend lo crea y lo marca pagado */
+  enrollment?: { period: string; amount: number };
 }
 
 /** Cobro enviado al deportista; `notified` es false si su cuenta está desactivada */
@@ -115,7 +122,7 @@ interface DebtGroup {
   tab: "memberships" | "enrollments" | "custom";
   players: number;
   amount: number;
-  /** Cobros enviados que se deben; las mensualidades no tienen cobro propio */
+  /** Cobros enviados que se deben; las mensualidades y las matrículas sin cobrar no tienen */
   charges: Payment[];
 }
 
@@ -129,22 +136,13 @@ interface NotifyResult {
 const DEFAULT_NOTIFY_MESSAGE =
   "Hola {acudiente}, te recordamos que {deportista} tiene un saldo pendiente de mensualidades por {saldo} con Seven Soccer Club. ¡Gracias!";
 
-interface ScheduleItem {
-  period: string;
-  dueDate: Date;
-  paid: boolean;
-  overdue: boolean;
-}
-
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
 const PAGE_SIZE = 10;
-const DEFAULT_ENROLLMENT_FEE = 250000;
 const now = new Date();
 const currentYear = now.getFullYear();
-const pad = (n: number) => String(n).padStart(2, "0");
 
 const money = (n: number) =>
   `$${Math.round(n).toLocaleString("es-CO")}`;
@@ -197,33 +195,6 @@ const statusColors: Record<PaymentStatus, string> = {
   error: "bg-destructive/15 text-destructive border-0",
 };
 
-/** Genera calendario de mensualidades desde la fecha de inscripción */
-const buildSchedule = (
-  activation: string,
-  paidPeriods: Set<string>,
-  today = new Date(),
-  monthsAhead = 3,
-): ScheduleItem[] => {
-  const start = new Date(`${activation}T00:00:00`);
-  const dueDay = start.getDate();
-  const schedule: ScheduleItem[] = [];
-  const limit = new Date(today.getFullYear(), today.getMonth() + monthsAhead, 1);
-
-  for (
-    let year = start.getFullYear(), month = start.getMonth();
-    new Date(year, month, 1) <= limit;
-    month++
-  ) {
-    if (month > 11) { month = 0; year++; }
-    const lastDay = new Date(year, month + 1, 0).getDate();
-    const dueDate = new Date(year, month, Math.min(dueDay, lastDay));
-    const period = `${year}-${pad(month + 1)}`;
-    const paid = paidPeriods.has(period);
-    schedule.push({ period, dueDate, paid, overdue: !paid && dueDate < today });
-  }
-  return schedule;
-};
-
 const isFailed = (p: Payment) => p.status === "declined" || p.status === "error";
 
 /** Por pagar y sin un pago en línea en curso: se puede registrar en el club o avisar */
@@ -250,12 +221,22 @@ const playersLabel = (n: number) => `${n} ${n === 1 ? "deportista" : "deportista
 const paymentStateBadge = (state: MembershipState) =>
   state === "mora"
     ? <Badge variant="destructive">En mora</Badge>
+    : state === "por_activar"
+    ? <Badge variant="outline" className="border-[hsl(var(--kpi-amber))]/40 text-[hsl(var(--kpi-amber))]">Por activar</Badge>
     : <Badge className="bg-primary/15 text-primary border-0">Al día</Badge>;
+
+const stateLabels: Record<MembershipState, string> = { al_dia: "Al día", mora: "En mora", por_activar: "Por activar" };
 
 const enrollmentBadge = (active: boolean) =>
   active
-    ? <Badge variant="outline" className="border-primary/40 text-primary">Activo</Badge>
-    : <Badge variant="outline" className="text-muted-foreground">Inactivo</Badge>;
+    ? <Badge variant="outline" className="border-primary/40 text-primary">Al día</Badge>
+    : <Badge variant="outline" className="text-muted-foreground">Pendiente</Badge>;
+
+/** Vacío = sin definir (falta que el club lo fije); 0 = no paga ese concepto */
+const feeLabel = (fee: number | null | undefined) =>
+  fee == null ? <span className="font-normal text-[hsl(var(--kpi-amber))]">Sin definir</span>
+  : fee === 0 ? <span className="font-normal text-muted-foreground">No paga</span>
+  : money(fee);
 
 // ---------------------------------------------------------------------------
 // Componente principal
@@ -287,8 +268,9 @@ export default function Payments() {
   // ---- diálogos ----
   const [historyPlayer, setHistoryPlayer] = useState<ApiPlayer | null>(null);
   const [renewPlayer, setRenewPlayer] = useState<ApiPlayer | null>(null);
-  const [renewAmount, setRenewAmount] = useState("");
   const [renewLoading, setRenewLoading] = useState(false);
+
+  const [billingPlayer, setBillingPlayer] = useState<ApiPlayer | null>(null);
 
   const [customOpen, setCustomOpen] = useState(false);
   const [customForm, setCustomForm] = useState({
@@ -327,6 +309,9 @@ export default function Payments() {
       .catch(() => toast.error("No se pudieron cargar los pagos"))
       .finally(() => setLoadingPayments(false)), []);
 
+  // El estado de cada deportista lo calcula el backend: cambia con sus pagos
+  const reload = useCallback(() => Promise.all([loadPlayers(), loadPayments()]), [loadPlayers, loadPayments]);
+
   useEffect(() => {
     loadPayments();
     // Wompi vuelve a /payments?id=<transacción>: el backend consulta la
@@ -340,11 +325,11 @@ export default function Payments() {
           if (data.status === "approved") toast.success("Pago aprobado en Wompi");
           else if (data.status === "pending") toast.info("Pago en proceso", { description: "Wompi aún no confirma la transacción." });
           else toast.error("El pago no fue aprobado en Wompi");
-          loadPayments();
+          reload();
         })
         .catch((error) => toast.error("No se pudo verificar el pago", { description: apiErrorMessage(error) || undefined }));
     }
-  }, [loadPayments]);
+  }, [loadPayments, reload]);
 
   // ---- resúmenes por jugador ----
   const summaries = useMemo(() => {
@@ -355,22 +340,30 @@ export default function Payments() {
         own.filter((p) => p.type === "monthly" && p.status === "approved")
           .flatMap((p) => [p.period, ...(p.months ?? []), ...(p.notes.match(/\b\d{4}-\d{2}\b/g) ?? [])]),
       );
-      const schedule = buildSchedule(player.created_at.slice(0, 10), paidPeriods, now);
+      const billing = player.billing;
+      const monthlyFee = billing?.monthly_fee ?? 0;
+      const schedule = billing?.first_payment_date && monthlyFee > 0
+        ? buildSchedule(billing.first_payment_date, paidPeriods, now) : [];
       const overdue = schedule.filter((s) => s.overdue);
-      const monthlyFee = player.category?.fee ?? 0;
-      const hasEnroll = own.some(
-        (p) => p.type === "enrollment" && p.status === "approved" && p.period === String(currentYear),
-      );
+      const charge = openEnrollment(own);
+      const next = billing?.next_enrollment;
+      const state = player.payment_standing?.payment_state;
       return [player.id, {
         schedule,
+        paidPeriods,
         overdue,
         debt: overdue.length * monthlyFee,
         next: schedule.find((s) => !s.paid && !s.overdue),
-        active: hasEnroll,
-        enrollmentDue: [openEnrollment(own)].filter((p): p is Payment => !!p),
+        enrollmentPaid: !!billing?.first_payment_date && !enrollmentOwed(billing),
+        enrollmentDue: [charge].filter((p): p is Payment => !!p),
+        // Vencida y todavía sin cobro enviado
+        enrollmentUnsent: next?.overdue && !charge ? billing?.enrollment_fee ?? 0 : 0,
+        nextEnrollment: next,
         customDue: openCustom(own),
-        // Solo mensualidades: es el "En mora" de Membresías y el paz y salvo del club
-        state: (overdue.length ? "mora" : "al_dia") as MembershipState,
+        incomplete: hasBillingGaps(billing),
+        // El del backend: incluye la renovación de la matrícula y el primer pago
+        state: (state === "atrasado" ? "mora" : state === "por_activar" ? "por_activar" : "al_dia") as MembershipState,
+        reason: player.payment_standing?.reason ?? "",
       }];
     }));
   }, [players, payments]);
@@ -388,7 +381,7 @@ export default function Payments() {
     return (
       text.includes(search.toLowerCase()) &&
       (categoryFilter === "all" || p.category?.name === categoryFilter) &&
-      (paymentFilter === "all" || s.state === paymentFilter)
+      (paymentFilter === "all" || (paymentFilter === "sin_datos" ? s.incomplete : s.state === paymentFilter))
     );
   });
 
@@ -413,7 +406,7 @@ export default function Payments() {
   const monthRevenue = payments
     .filter((p) => p.status === "approved" && p.paid_at?.slice(0, 7) === monthKey)
     .reduce((sum, p) => sum + p.amount, 0);
-  const overduePlayers = players.filter((p) => summaryOf(p.id)?.state === "mora");
+  const overduePlayers = players.filter((p) => summaryOf(p.id).overdue.length > 0);
   const chargeDebt = (label: DebtGroup["label"], tab: DebtGroup["tab"], charges: Payment[]): DebtGroup => ({
     label, tab, charges, players: new Set(charges.map((p) => p.player.id)).size, amount: sumAmount(charges),
   });
@@ -423,7 +416,11 @@ export default function Payments() {
       players: overduePlayers.length,
       amount: overduePlayers.reduce((sum, p) => sum + summaryOf(p.id).debt, 0),
     },
-    chargeDebt("Matrículas", "enrollments", players.flatMap((p) => summaryOf(p.id).enrollmentDue)),
+    {
+      ...chargeDebt("Matrículas", "enrollments", players.flatMap((p) => summaryOf(p.id).enrollmentDue)),
+      players: players.filter((p) => summaryOf(p.id).enrollmentDue.length || summaryOf(p.id).enrollmentUnsent).length,
+      amount: players.reduce((sum, p) => sum + sumAmount(summaryOf(p.id).enrollmentDue) + summaryOf(p.id).enrollmentUnsent, 0),
+    },
     chargeDebt("Personalizados", "custom", players.flatMap((p) => summaryOf(p.id).customDue)),
   ].filter((group) => group.players > 0);
   const totalDebt = debtGroups.reduce((sum, group) => sum + group.amount, 0);
@@ -432,7 +429,8 @@ export default function Payments() {
     const s = summaryOf(p.id);
     return s.state === "mora" || s.enrollmentDue.length > 0 || s.customDue.length > 0;
   }).length;
-  const withoutEnrollment = players.filter((p) => !summaryOf(p.id)?.active).length;
+  const withoutEnrollment = players.filter((p) => !summaryOf(p.id).enrollmentPaid).length;
+  const incompleteCount = players.filter((p) => summaryOf(p.id).incomplete).length;
 
   const toastSentCharge = (charge: SentCharge, notNotifiedTitle: string) => {
     const name = charge.player.full_name;
@@ -444,12 +442,11 @@ export default function Payments() {
 
   // ---- cobrar matrícula: crea (o reenvía) el cobro y avisa en la cuenta del deportista ----
   const sendEnrollmentCharge = async () => {
-    if (!renewPlayer || !Number(renewAmount)) return;
+    if (!renewPlayer) return;
     setRenewLoading(true);
     try {
       const { data } = await api.post<SentCharge>("/payments/enrollment/", {
         player_id: renewPlayer.id,
-        amount_in_cents: Number(renewAmount) * 100,
       });
       toastSentCharge(data, "Cobro creado, pero no se pudo notificar");
       setRenewPlayer(null);
@@ -501,19 +498,19 @@ export default function Payments() {
   };
 
   // ---- pago en efectivo / transferencia ----
-  const openManual = (player: ApiPlayer, payment?: Payment) => {
+  const openManual = (player: ApiPlayer, payment?: Payment, enrollment?: ManualTarget["enrollment"]) => {
     const s = summaryOf(player.id);
     const overdue = s?.overdue.map((m) => m.period) ?? [];
     const firstUnpaid = s?.schedule.find((m) => !m.paid)?.period;
-    setManualMonths(payment ? [] : overdue.length ? overdue : firstUnpaid ? [firstUnpaid] : []);
+    setManualMonths(payment || enrollment ? [] : overdue.length ? overdue : firstUnpaid ? [firstUnpaid] : []);
     setManualForm({ method: "cash", reference: "", date: todayISO(), note: "" });
-    setManualTarget({ player, payment });
+    setManualTarget({ player, payment, enrollment });
   };
 
   const submitManual = async () => {
     if (!manualTarget) return;
-    const { player, payment } = manualTarget;
-    if (!payment && !manualMonths.length) {
+    const { player, payment, enrollment } = manualTarget;
+    if (!payment && !enrollment && !manualMonths.length) {
       toast.error("Selecciona al menos un mes");
       return;
     }
@@ -525,7 +522,7 @@ export default function Payments() {
     try {
       const months = [...manualMonths].sort();
       const { data } = await api.post<Payment>("/payments/manual/", {
-        ...(payment ? { payment_id: payment.id } : { player_id: player.id, months }),
+        ...(payment ? { payment_id: payment.id } : { player_id: player.id, ...(enrollment ? { enrollment: true } : { months }) }),
         method: manualForm.method,
         transfer_reference: manualForm.method === "transfer" ? manualForm.reference.trim() : "",
         payment_date: manualForm.date || null,
@@ -535,7 +532,7 @@ export default function Payments() {
         description: `${player.full_name} · ${money(data.amount_in_cents / 100)} · ${methodLabels[data.method]}`,
       });
       setManualTarget(null);
-      await loadPayments();
+      await reload();
     } catch (error) {
       toast.error("No se pudo registrar el pago", { description: apiErrorMessage(error) || undefined });
     } finally {
@@ -553,7 +550,7 @@ export default function Payments() {
     try {
       await api.post(`/payments/${payment.id}/void/`, {});
       toast.success("Pago anulado");
-      await loadPayments();
+      await reload();
     } catch (error) {
       toast.error("No se pudo anular el pago", { description: apiErrorMessage(error) || undefined });
     } finally {
@@ -639,21 +636,21 @@ export default function Payments() {
       filters: [
         search && `Búsqueda “${search}”`,
         categoryFilter !== "all" && `Categoría ${categoryFilter}`,
-        paymentFilter !== "all" && (paymentFilter === "mora" ? "En mora" : "Al día"),
+        paymentFilter !== "all" && (stateLabels[paymentFilter as MembershipState] ?? "Sin datos de cobro"),
       ].filter((f): f is string => !!f),
       columns: [
         { header: "Deportista" }, { header: "Documento" }, { header: "Categoría" }, { header: "Acudiente" },
         { header: "Teléfono" }, { header: "Mensualidad", type: "money" },
-        { header: `Matrícula ${currentYear}`, type: "status" }, { header: "Estado", type: "status" },
+        { header: "Matrícula", type: "status" }, { header: "Estado", type: "status" },
         { header: "Meses mora", type: "number", total: true }, { header: "Saldo", type: "money", total: true },
       ],
       rows: filteredPlayers.map((p) => {
         const s = summaryOf(p.id);
         return [
           p.full_name, p.document_id, p.category?.name ?? "", p.guardian_name,
-          p.guardian_phone, p.category?.fee ?? 0,
-          s?.active ? "Pagada" : "Pendiente",
-          s?.state === "mora" ? "En mora" : "Al día",
+          p.guardian_phone, p.billing?.monthly_fee ?? "",
+          s.enrollmentPaid ? "Al día" : "Pendiente",
+          stateLabels[s.state],
           s?.overdue.length ?? 0, s?.debt ?? 0,
         ];
       }),
@@ -791,6 +788,8 @@ export default function Payments() {
             <SelectItem value="all">Pagos: todos</SelectItem>
             <SelectItem value="al_dia">Al día</SelectItem>
             <SelectItem value="mora">En mora</SelectItem>
+            <SelectItem value="por_activar">Por activar</SelectItem>
+            <SelectItem value="sin_datos">Sin datos de cobro</SelectItem>
           </SelectContent>
         </Select>
       </div>
@@ -812,7 +811,7 @@ export default function Payments() {
     { label: "Ingresos del mes", value: money(monthRevenue), icon: DollarSign, color: "kpi-green" },
     { label: "Saldo en mora", value: money(totalDebt), icon: AlertTriangle, color: "kpi-red" },
     { label: "Deportistas en mora", value: `${debtorCount} / ${players.length}`, icon: Wallet, color: "kpi-amber" },
-    { label: `Sin matrícula ${currentYear}`, value: String(withoutEnrollment), icon: GraduationCap, color: "kpi-blue" },
+    { label: "Matrícula pendiente", value: String(withoutEnrollment), icon: GraduationCap, color: "kpi-blue" },
   ];
 
   return (
@@ -913,6 +912,20 @@ export default function Payments() {
               </Card>
             )}
 
+            {incompleteCount > 0 && (
+              <Card className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2.5 text-sm">
+                <p>
+                  <span className="font-semibold">{playersLabel(incompleteCount)}</span> sin fecha de pago, matrícula o mensualidad definida.
+                </p>
+                <Button
+                  variant="ghost" size="sm"
+                  onClick={() => { setPaymentFilter("sin_datos"); openDebtTab("memberships"); }}
+                >
+                  Ver y completar
+                </Button>
+              </Card>
+            )}
+
             <Tabs ref={tabsRef} value={tab} onValueChange={setTab} className="space-y-4 scroll-mt-4">
               <TabsList className="w-full sm:w-auto overflow-x-auto justify-start">
                 <TabsTrigger value="memberships">Membresías</TabsTrigger>
@@ -975,14 +988,17 @@ export default function Payments() {
                                   <Badge variant="outline">{player.category?.name ?? "—"}</Badge>
                                 </TableCell>
                                 <TableCell className="font-semibold">
-                                  {player.category?.fee ? money(player.category.fee) : "—"}
+                                  {feeLabel(player.billing?.monthly_fee)}
                                 </TableCell>
                                 <TableCell className="text-sm whitespace-nowrap">
-                                  {s?.overdue.length
+                                  {s.overdue.length
                                     ? <span className="text-destructive">{s.overdue.length} mes(es) · {money(s.debt)}</span>
-                                    : s?.next ? formatDate(s.next.dueDate) : "—"}
+                                    : s.next ? formatDate(s.next.dueDate) : "—"}
                                 </TableCell>
-                                <TableCell>{s ? paymentStateBadge(s.state) : null}</TableCell>
+                                <TableCell>
+                                  {paymentStateBadge(s.state)}
+                                  {s.reason && <p className="mt-1 max-w-48 text-[11px] leading-tight text-muted-foreground">{s.reason}</p>}
+                                </TableCell>
                                 <TableCell className="text-right whitespace-nowrap">
                                   <Button
                                     variant="ghost" size="sm"
@@ -998,13 +1014,31 @@ export default function Payments() {
                                   >
                                     <Send className="w-4 h-4" />
                                   </Button>
-                                  <Button
-                                    variant="outline" size="sm" className="ml-1 gap-1"
-                                    onClick={() => openManual(player)}
-                                    disabled={!player.category?.fee}
-                                  >
-                                    <Banknote className="w-3.5 h-3.5" />Registrar pago
-                                  </Button>
+                                  {!s.incomplete && (
+                                    <Button
+                                      variant="ghost" size="sm"
+                                      aria-label={`Fecha y valores de ${player.full_name}`}
+                                      title="Fecha y valores de cobro"
+                                      onClick={() => setBillingPlayer(player)}
+                                    >
+                                      <CalendarCog className="w-4 h-4" />
+                                    </Button>
+                                  )}
+                                  {s.incomplete && (
+                                    <Button size="sm" className="ml-1 gap-1" onClick={() => setBillingPlayer(player)}>
+                                      <CalendarCog className="w-3.5 h-3.5" />
+                                      {player.billing?.first_payment_date ? "Completar valores" : "Asignar fecha"}
+                                    </Button>
+                                  )}
+                                  {(!s.incomplete || s.schedule.length > 0) && (
+                                    <Button
+                                      variant="outline" size="sm" className="ml-1 gap-1"
+                                      onClick={() => openManual(player)}
+                                      disabled={!s.schedule.length}
+                                    >
+                                      <Banknote className="w-3.5 h-3.5" />Registrar pago
+                                    </Button>
+                                  )}
                                 </TableCell>
                               </TableRow>
                             );
@@ -1021,7 +1055,8 @@ export default function Payments() {
               <TabsContent value="enrollments" ref={enrollmentsPagination.listRef} className="scroll-mt-20">
                 <Card className="p-4 sm:p-6">
                   <div className="mb-4">
-                    <h2 className="font-display font-semibold text-lg">Control de matrículas {currentYear}</h2>
+                    <h2 className="font-display font-semibold text-lg">Control de matrículas</h2>
+                    <p className="text-sm text-muted-foreground">Se renueva cada año, en el aniversario de la primera fecha de pago.</p>
                   </div>
                   {filtersBar}
                   <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
@@ -1030,6 +1065,8 @@ export default function Payments() {
                         <TableRow>
                           <TableHead>Deportista</TableHead>
                           <TableHead>Categoría</TableHead>
+                          <TableHead>Valor</TableHead>
+                          <TableHead>Próximo vencimiento</TableHead>
                           <TableHead>Último cobro</TableHead>
                           <TableHead>Estado</TableHead>
                           <TableHead className="text-right">Acciones</TableHead>
@@ -1041,6 +1078,9 @@ export default function Payments() {
                           const lastEnroll = paymentsFor(player.id)
                             .filter((p) => p.type === "enrollment")
                             .sort(newestFirst)[0];
+                          const next = s.nextEnrollment;
+                          const fee = player.billing?.enrollment_fee ?? 0;
+                          const open = s.enrollmentDue[0];
                           return (
                             <TableRow key={player.id}>
                               <TableCell>
@@ -1056,6 +1096,10 @@ export default function Payments() {
                                 </div>
                               </TableCell>
                               <TableCell><Badge variant="outline">{player.category?.name ?? "—"}</Badge></TableCell>
+                              <TableCell className="font-semibold">{feeLabel(player.billing?.enrollment_fee)}</TableCell>
+                              <TableCell className={`text-sm whitespace-nowrap ${next?.overdue ? "text-destructive" : ""}`}>
+                                {next ? formatDate(next.due_date) : "—"}
+                              </TableCell>
                               <TableCell className="text-sm text-muted-foreground whitespace-nowrap">
                                 {lastEnroll
                                   ? <>
@@ -1067,29 +1111,26 @@ export default function Payments() {
                                   </>
                                   : "—"}
                               </TableCell>
-                              <TableCell>{s ? enrollmentBadge(s.active) : null}</TableCell>
+                              <TableCell>{enrollmentBadge(s.enrollmentPaid)}</TableCell>
                               <TableCell className="text-right whitespace-nowrap">
-                                {!s?.active && lastEnroll && isPayable(lastEnroll) && (
+                                {open ? isPayable(open) && (
+                                  <Button variant="outline" size="sm" className="mr-1 gap-1" onClick={() => openManual(player, open)}>
+                                    <Banknote className="w-3.5 h-3.5" />Registrar pago
+                                  </Button>
+                                ) : next?.chargeable && fee > 0 && (
                                   <Button
                                     variant="outline" size="sm" className="mr-1 gap-1"
-                                    onClick={() => openManual(player, lastEnroll)}
+                                    onClick={() => openManual(player, undefined, { period: next.period, amount: fee })}
                                   >
                                     <Banknote className="w-3.5 h-3.5" />Registrar pago
                                   </Button>
                                 )}
-                                {!s?.active && (
-                                  <Button
-                                    size="sm"
-                                    onClick={() => {
-                                      setRenewPlayer(player);
-                                      setRenewAmount(String(Math.round(Number(
-                                        lastEnroll?.status === "pending" && lastEnroll.period === String(currentYear)
-                                          ? lastEnroll.amount
-                                          : player.category?.fee ?? DEFAULT_ENROLLMENT_FEE,
-                                      ))));
-                                    }}
-                                  >
-                                    Cobrar matrícula
+                                {next?.chargeable && fee > 0 && (!open || isPayable(open)) && (
+                                  <Button size="sm" onClick={() => setRenewPlayer(player)}>Cobrar matrícula</Button>
+                                )}
+                                {player.billing?.enrollment_fee == null && (
+                                  <Button size="sm" className="gap-1" onClick={() => setBillingPlayer(player)}>
+                                    <CalendarCog className="w-3.5 h-3.5" />Asignar valor
                                   </Button>
                                 )}
                               </TableCell>
@@ -1253,32 +1294,42 @@ export default function Payments() {
       {/* ── DIÁLOGO: matrícula ── */}
       <Dialog open={!!renewPlayer} onOpenChange={(open) => !open && setRenewPlayer(null)}>
         <DialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle>Cobrar matrícula {currentYear}</DialogTitle>
-            <DialogDescription>{renewPlayer?.full_name}</DialogDescription>
-          </DialogHeader>
-          <form
-            className="space-y-4"
-            onSubmit={(e) => { e.preventDefault(); sendEnrollmentCharge(); }}
-          >
-            <div>
-              <Label htmlFor="enrollment-amount">Precio (COP)</Label>
-              <Input
-                id="enrollment-amount"
-                inputMode="numeric"
-                autoComplete="off"
-                value={renewAmount && money(Number(renewAmount))}
-                onChange={(e) => setRenewAmount(e.target.value.replace(/\D/g, "").replace(/^0+/, "").slice(0, 8))}
-                placeholder={money(DEFAULT_ENROLLMENT_FEE)}
-              />
-            </div>
-            <Button type="submit" className="w-full gap-2" disabled={renewLoading || !Number(renewAmount)}>
-              {renewLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              Enviar notificación
-            </Button>
-          </form>
+          {renewPlayer && (() => {
+            const { nextEnrollment, enrollmentDue: [open] } = summaryOf(renewPlayer.id);
+            const fee = renewPlayer.billing?.enrollment_fee ?? 0;
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle>Cobrar matrícula {nextEnrollment?.period}</DialogTitle>
+                  <DialogDescription>{renewPlayer.full_name}</DialogDescription>
+                </DialogHeader>
+                <p className="text-3xl font-display font-bold text-center">{money(fee)}</p>
+                {open?.status === "pending" && open.period === nextEnrollment?.period && open.amount !== fee && (
+                  <p className="text-sm text-muted-foreground">
+                    Reemplaza el cobro pendiente de {money(open.amount)}, que queda anulado.
+                  </p>
+                )}
+                <Button className="w-full gap-2" disabled={renewLoading} onClick={sendEnrollmentCharge}>
+                  {renewLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                  Enviar notificación
+                </Button>
+              </>
+            );
+          })()}
         </DialogContent>
       </Dialog>
+
+      {/* ── DIÁLOGO: fecha y valores de cobro ── */}
+      {billingPlayer && (
+        <PlayerBillingDialog
+          name={billingPlayer.full_name}
+          playerId={billingPlayer.id}
+          billing={billingPlayer.billing}
+          paidPeriods={summaryOf(billingPlayer.id).paidPeriods}
+          onClose={() => setBillingPlayer(null)}
+          onSaved={reload}
+        />
+      )}
 
       {/* ── DIÁLOGO: cobro personalizado ── */}
       <Dialog open={customOpen} onOpenChange={setCustomOpen}>
@@ -1393,7 +1444,7 @@ export default function Payments() {
             >
               <SelectTrigger><SelectValue placeholder="Selecciona" /></SelectTrigger>
               <SelectContent>
-                {players.filter((p) => p.category?.fee).map((p) => (
+                {players.filter((p) => summaryOf(p.id).schedule.length).map((p) => (
                   <SelectItem key={p.id} value={p.id}>
                     {p.full_name}{summaryOf(p.id)?.overdue.length ? ` · ${summaryOf(p.id)!.overdue.length} en mora` : ""}
                   </SelectItem>
@@ -1408,20 +1459,21 @@ export default function Payments() {
       <Dialog open={!!manualTarget} onOpenChange={(open) => !open && setManualTarget(null)}>
         <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto">
           {manualTarget && (() => {
-            const { player, payment } = manualTarget;
-            const fee = player.category?.fee ?? 0;
+            const { player, payment, enrollment } = manualTarget;
+            const single = payment || enrollment;
+            const fee = player.billing?.monthly_fee ?? 0;
             const unpaid = summaryOf(player.id)?.schedule.filter((m) => !m.paid) ?? [];
-            const total = payment ? payment.amount_in_cents / 100 : manualMonths.length * fee;
+            const total = payment ? payment.amount_in_cents / 100 : enrollment ? enrollment.amount : manualMonths.length * fee;
             return (
               <>
                 <DialogHeader>
                   <DialogTitle>Registrar pago</DialogTitle>
                   <DialogDescription>
-                    {player.full_name} · {payment ? payment.concept : player.category?.name ?? "Sin categoría"}
+                    {player.full_name} · {payment ? payment.concept : enrollment ? `Matrícula ${enrollment.period}` : "Mensualidades"}
                   </DialogDescription>
                 </DialogHeader>
                 <div className="space-y-4">
-                  {!payment && (
+                  {!single && (
                     <div>
                       <div className="flex items-center justify-between mb-2">
                         <Label>Meses que paga</Label>
@@ -1517,7 +1569,7 @@ export default function Payments() {
 
                   <div className="p-4 rounded-lg border text-center">
                     <p className="text-xs uppercase text-muted-foreground">
-                      Total{payment ? "" : ` · ${manualMonths.length} mes(es)`}
+                      Total{single ? "" : ` · ${manualMonths.length} mes(es)`}
                     </p>
                     <p className="text-3xl font-display font-bold mt-1">{money(total)}</p>
                   </div>
@@ -1525,7 +1577,7 @@ export default function Payments() {
                   <Button
                     className="w-full gap-2"
                     onClick={submitManual}
-                    disabled={manualLoading || (!payment && !manualMonths.length)}
+                    disabled={manualLoading || (!single && !manualMonths.length)}
                   >
                     {manualLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
                     Marcar como pagado

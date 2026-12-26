@@ -246,7 +246,9 @@ function CollectionsView({ data }: { data: CollectionsReport }) {
                   <TableRow key={c.name}>
                     <TableCell>
                       <span className="font-medium">{c.name}</span>
-                      <span className="block text-xs text-muted-foreground">{c.fee ? `${money(c.fee)} al mes` : "Sin mensualidad"}</span>
+                      {c.without_fee > 0 && (
+                        <span className="block text-xs text-muted-foreground">{plural(c.without_fee, "deportista", "deportistas")} sin mensualidad</span>
+                      )}
                     </TableCell>
                     <TableCell className="text-right"><TableMoney value={c.expected} /></TableCell>
                     <TableCell className="text-right"><TableMoney value={c.collected} /></TableCell>

@@ -45,8 +45,8 @@ const attendance = {
 const cell = { expected: 300000, collected: 100000, overdue: 150000, upcoming: 50000, rate: 33 };
 const collections = {
   totals: { ...cell, overdue_players: 2 }, by_month: [{ month: "2026-12", ...cell }],
-  by_category: [{ name: "Sub-12", fee: 50000, overdue_players: 2, ...cell }],
-  rows: [{ month: "2026-12", name: "Sub-12", fee: 50000, ...cell }], without_month: { count: 1, amount: 70000 },
+  by_category: [{ name: "Sub-12", without_fee: 1, overdue_players: 2, ...cell }],
+  rows: [{ month: "2026-12", name: "Sub-12", ...cell }], without_month: { count: 1, amount: 70000 },
 };
 const people = { total: 3, pending: 1, confirmed: 2, rejected: 0 };
 const registrations = {
@@ -123,7 +123,7 @@ describe("Reportes", () => {
     const report = vi.mocked(downloadExcelReport).mock.calls[0][0];
     expect(report.title).toBe("Reporte de recaudo de mensualidades");
     expect(report.filters?.[1]).toBe("Categoría Sub-15");
-    expect(report.rows).toEqual([["Dic 2026", "Sub-12", 50000, 300000, 100000, 150000, 50000, 33]]);
+    expect(report.rows).toEqual([["Dic 2026", "Sub-12", 300000, 100000, 150000, 50000, 33]]);
   });
 
   it("si falla no muestra cifras ni deja exportar, y permite reintentar", async () => {

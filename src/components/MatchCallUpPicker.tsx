@@ -16,7 +16,7 @@ export interface CallUpPlayer {
   position: string;
   /** `true` si está a paz y salvo (sin mensualidades vencidas). */
   eligible: boolean;
-  payment_state: "al_dia" | "pendiente" | "atrasado";
+  payment_state: "al_dia" | "pendiente" | "atrasado" | "por_activar";
   reason: string;
   selected?: boolean;
 }
@@ -148,7 +148,7 @@ export function MatchCallUpPicker({ players, loading, error, onRetry, selected, 
                 </div>
                 {!p.eligible ? (
                   <Badge variant="outline" className="text-[10px] border-destructive/40 text-destructive whitespace-nowrap">
-                    En mora
+                    {p.payment_state === "por_activar" ? "Por activar" : "En mora"}
                   </Badge>
                 ) : p.payment_state === "pendiente" ? (
                   <Badge variant="outline" className="text-[10px] whitespace-nowrap">Pago por vencer</Badge>
