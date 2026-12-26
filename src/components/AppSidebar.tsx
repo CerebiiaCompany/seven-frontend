@@ -5,6 +5,7 @@ import {
   BarChart3, Video, GraduationCap, Settings, ChevronLeft, ChevronRight,
   Zap, FileText, ClipboardCheck, LogOut, Landmark
 } from "lucide-react";
+import { ClubBrandMark } from "@/components/ClubBrandMark";
 import { UnreadBadge } from "@/components/Notifications";
 import { useAuth } from "@/contexts/AuthContext";
 import { filterNavSections, findActiveNavPath } from "@/lib/access";
@@ -125,7 +126,7 @@ export function SidebarNav({ collapsed = false, onNavigate }: SidebarContentProp
 export function SidebarBrand({ collapsed = false }: { collapsed?: boolean }) {
   return (
     <div className="flex items-center gap-3 px-4 h-16 border-b" style={{ borderColor: "hsl(var(--sidebar-border))" }}>
-      <img src="/icon.png" alt="Soccer Future Data" className="w-11 h-11 flex-shrink-0 object-contain" />
+      <ClubBrandMark className="w-11 h-11" />
       {!collapsed && (
         <div className="min-w-0">
           <p className="text-sm font-display font-bold text-foreground">Soccer Future Data</p>

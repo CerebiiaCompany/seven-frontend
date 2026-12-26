@@ -1,18 +1,18 @@
 import { useEffect, useRef, useState, type DragEvent } from "react";
-import { isAxiosError } from "axios";
 import { Loader2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import api from "@/lib/api";
+import { apiErrorMessage } from "@/lib/apiError";
 
-const ALLOWED_EXTENSIONS = ["png", "svg", "jpg", "jpeg", "webp"];
+const ALLOWED_EXTENSIONS = ["png", "jpg", "jpeg", "webp"];
 const MAX_SIZE_BYTES = 5 * 1024 * 1024;
 
 function validateLogoFile(file: File): string | null {
   const extension = file.name.split(".").pop()?.toLowerCase();
   if (!extension || !ALLOWED_EXTENSIONS.includes(extension)) {
-    return "Formato no soportado. Usa PNG, SVG, JPG o WEBP.";
+    return "Formato no soportado. Usa PNG, JPG o WEBP.";
   }
   if (file.size > MAX_SIZE_BYTES) {
     return "El archivo no puede superar 5 MB.";
@@ -22,12 +22,11 @@ function validateLogoFile(file: File): string | null {
 
 interface ClubLogoUploaderProps {
   logoUrl: string | null;
-  shortName: string;
-  onUploaded: (logoUrl: string | null) => void | Promise<void>;
+  onUploaded: (logoUrl: string | null) => void;
 }
 
-/** Uploader del escudo del club: click o drag & drop, preview inmediato y subida a `/club/settings/logo/`. */
-export function ClubLogoUploader({ logoUrl, shortName, onUploaded }: ClubLogoUploaderProps) {
+/** Logo del club: se guarda al elegirlo o soltarlo, sin esperar a "Guardar cambios". */
+export function ClubLogoUploader({ logoUrl, onUploaded }: ClubLogoUploaderProps) {
   const [preview, setPreview] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,6 +36,7 @@ export function ClubLogoUploader({ logoUrl, shortName, onUploaded }: ClubLogoUpl
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
 
   const handleFile = async (file: File) => {
+    if (uploading) return;
     const validationError = validateLogoFile(file);
     if (validationError) {
       setError(validationError);
@@ -54,16 +54,15 @@ export function ClubLogoUploader({ logoUrl, shortName, onUploaded }: ClubLogoUpl
       const { data } = await api.put<{ logo: string | null }>("/club/settings/logo/", formData, {
         headers: { "Content-Type": undefined },
       });
-      await onUploaded(data.logo);
+      onUploaded(data.logo);
       toast({ title: "Logo actualizado correctamente" });
     } catch (err) {
-      const detail = isAxiosError(err)
-        ? (err.response?.data as { error?: { message?: string } } | undefined)?.error?.message
-        : null;
-      const message = detail || "No se pudo subir el logo";
+      const message = apiErrorMessage(err, "No se pudo subir el logo. Inténtalo de nuevo.");
       setError(message);
       toast({ title: message, variant: "destructive" });
     } finally {
+      // Se vuelve al logo guardado: el nuevo si se subió, el anterior si falló
+      setPreview(null);
       setUploading(false);
     }
   };
@@ -81,10 +80,10 @@ export function ClubLogoUploader({ logoUrl, shortName, onUploaded }: ClubLogoUpl
     if (file) void handleFile(file);
   };
 
-  // Si la URL del escudo falla (p. ej. URL prefirmada expirada) se muestra el favicon.
+  // Sin logo, o si no carga, se muestra el icono por defecto.
   const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
   const rawSrc = preview ?? logoUrl;
-  const displaySrc = rawSrc && rawSrc === brokenSrc ? `${import.meta.env.BASE_URL}icon.png` : rawSrc;
+  const displaySrc = rawSrc && rawSrc !== brokenSrc ? rawSrc : `${import.meta.env.BASE_URL}icon.png`;
 
   return (
     <div className="flex flex-col sm:flex-row sm:items-center gap-4 mb-6">
@@ -103,22 +102,17 @@ export function ClubLogoUploader({ logoUrl, shortName, onUploaded }: ClubLogoUpl
         onDragLeave={() => setDragActive(false)}
         onDrop={onDrop}
         className={cn(
-          "relative w-16 h-16 rounded-2xl flex items-center justify-center text-primary font-display font-bold text-xl overflow-hidden cursor-pointer border-2 border-dashed transition-colors flex-shrink-0",
-          displaySrc ? "bg-transparent" : "bg-primary/10",
+          "relative w-20 h-20 p-1 rounded-lg flex items-center justify-center overflow-hidden cursor-pointer border-2 border-dashed transition-colors flex-shrink-0",
           dragActive ? "border-primary" : "border-transparent",
           error && "border-destructive",
         )}
       >
-        {displaySrc ? (
-          <img
-            src={displaySrc}
-            alt="Escudo del club"
-            onError={() => setBrokenSrc(rawSrc)}
-            className="w-full h-full object-cover"
-          />
-        ) : (
-          shortName.slice(0, 3).toUpperCase() || "SF"
-        )}
+        <img
+          src={displaySrc}
+          alt="Escudo del club"
+          onError={() => setBrokenSrc(rawSrc)}
+          className="w-full h-full object-contain"
+        />
         {uploading && (
           <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
             <Loader2 className="w-5 h-5 text-white animate-spin" />
@@ -127,15 +121,15 @@ export function ClubLogoUploader({ logoUrl, shortName, onUploaded }: ClubLogoUpl
         <input
           ref={inputRef}
           type="file"
-          accept=".png,.svg,.jpg,.jpeg,.webp,image/png,image/svg+xml,image/jpeg,image/webp"
+          accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
           className="hidden"
           onChange={onInputChange}
         />
       </div>
       <div className="flex-1 min-w-0">
         <p className="font-semibold">Escudo del club</p>
-        <p className="text-xs text-muted-foreground">PNG, SVG, JPG o WEBP — máximo 5MB</p>
-        {error && <p className="text-xs text-destructive mt-1">{error}</p>}
+        <p className="text-xs text-muted-foreground">PNG, JPG o WEBP, máximo 5 MB. Se guarda al elegir el archivo.</p>
+        {error && <p role="alert" className="text-xs text-destructive mt-1">{error}</p>}
       </div>
       <Button
         type="button"

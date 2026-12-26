@@ -369,7 +369,7 @@ const STORAGE_KEY = "sf_club_settings";
 
 /** Configuración completa del club: solo para el rol "admin". */
 function AdminClubSettings() {
-  const { refreshUser } = useAuth();
+  const { user, setUser } = useAuth();
   const [club, setClub] = useState<ClubData>(EMPTY_CLUB);
   const [clubLoading, setClubLoading] = useState(true);
   const [clubError, setClubError] = useState(false);
@@ -435,13 +435,10 @@ function AdminClubSettings() {
   const set = <K extends keyof ClubData>(k: K, v: ClubData[K]) => setClub((p) => ({ ...p, [k]: v }));
   const setExtra = <K extends keyof Extras>(k: K, v: Extras[K]) => setExtras((p) => ({ ...p, [k]: v }));
 
-  // Además del preview local, refresca `AuthContext` (mismo estado global
-  // que consumen el sidebar y la barra móvil) trayendo el usuario actual
-  // del backend — lo mismo que pasa en una recarga — para que el nuevo
-  // escudo se refleje en toda la app sin recargar la página.
-  const onLogoUploaded = async (newLogo: string | null) => {
+  // El menú lateral lee el logo del usuario: se actualiza aquí para que cambie sin recargar.
+  const onLogoUploaded = (newLogo: string | null) => {
     setClub((p) => ({ ...p, logo: newLogo }));
-    await refreshUser();
+    if (user) setUser({ ...user, club_logo: newLogo });
   };
 
   return (
@@ -487,7 +484,7 @@ function AdminClubSettings() {
                   </Card>
                 )}
                 <Card className="p-4 sm:p-6">
-                  <ClubLogoUploader logoUrl={club.logo} shortName={club.short_name} onUploaded={onLogoUploaded} />
+                  <ClubLogoUploader logoUrl={club.logo} onUploaded={onLogoUploaded} />
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div><Label>Nombre del club</Label><Input value={club.name} onChange={(e) => set("name", e.target.value)} /></div>
