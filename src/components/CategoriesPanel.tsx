@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { isAxiosError } from "axios";
 import api from "@/lib/api";
+import { apiErrorMessage } from "@/lib/apiError";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -21,6 +22,16 @@ interface CategoryRow {
   fee: number;
   groups: CategoryGroup[];
 }
+
+const DEFAULT_NAME = "Nueva categoría";
+
+/** El backend no admite nombres repetidos: "Nueva categoría", "Nueva categoría 2", ... */
+const nextName = (rows: CategoryRow[]) => {
+  const used = new Set(rows.map((r) => r.name.trim().toLowerCase()));
+  let name = DEFAULT_NAME;
+  for (let n = 2; used.has(name.toLowerCase()); n++) name = `${DEFAULT_NAME} ${n}`;
+  return name;
+};
 
 /**
  * Categorías del club, persistidas en el backend (`/api/v1/categories/`).
@@ -68,8 +79,7 @@ export function CategoriesPanel() {
       const { data } = await api.put<CategoryRow>(`/categories/${id}/`, payload);
       setRows((prev) => prev.map((r) => (r.id === id ? data : r)));
     } catch (error) {
-      const detail = isAxiosError(error) ? error.response?.data?.name?.[0] : null;
-      toast({ title: detail || "No se pudo guardar la categoría", variant: "destructive" });
+      toast({ title: apiErrorMessage(error, "No se pudo guardar la categoría"), variant: "destructive" });
       load();
     }
   };
@@ -81,11 +91,11 @@ export function CategoriesPanel() {
   const createCategory = async () => {
     try {
       const { data } = await api.post<CategoryRow>("/categories/", {
-        name: "Nueva categoría", age_range: "", fee: 0, groups: [],
+        name: nextName(rows), age_range: "", fee: 0, groups: [],
       });
       setRows((prev) => [...prev, data]);
     } catch (error) {
-      toast({ title: "No se pudo crear la categoría", variant: "destructive" });
+      toast({ title: apiErrorMessage(error, "No se pudo crear la categoría"), variant: "destructive" });
     }
   };
 
@@ -94,7 +104,7 @@ export function CategoriesPanel() {
       await api.delete(`/categories/${id}/`);
       setRows((prev) => prev.filter((r) => r.id !== id));
     } catch (error) {
-      toast({ title: "No se pudo eliminar la categoría", variant: "destructive" });
+      toast({ title: apiErrorMessage(error, "No se pudo eliminar la categoría"), variant: "destructive" });
     }
   };
 
