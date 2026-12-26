@@ -13,15 +13,15 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { toast } from "@/hooks/use-toast";
 import {
-  Trophy, TrendingUp, Calendar, MessageSquare, Bell, CreditCard,
+  Trophy, Calendar, MessageSquare, Bell, CreditCard,
   Star, Target, Activity, ChevronRight, CheckCircle2, Clock, Plus, Trash2, Loader2, MapPin,
   AlertTriangle, ExternalLink, UserCheck, UserX, GraduationCap
 } from "lucide-react";
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Area, AreaChart } from "recharts";
 import api from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
 import { BirthdayCelebration, BirthdayChip } from "@/components/BirthdayCelebration";
+import { MyEvolution } from "@/components/player/MyEvolution";
 import { MyObservations } from "@/components/player/MyObservations";
 import { MyPsychologicalEvaluation } from "@/components/PsychologicalTests";
 import { NotificationItem, NotificationsDialog, UnreadBadge } from "@/components/Notifications";
@@ -188,15 +188,6 @@ interface TrainingCommentDto {
   text: string;
   created_at: string;
 }
-
-const initialEvolution = [
-  { week: "S1", rating: 7.2, goals: 1 },
-  { week: "S2", rating: 7.5, goals: 2 },
-  { week: "S3", rating: 7.8, goals: 1 },
-  { week: "S4", rating: 8.1, goals: 3 },
-  { week: "S5", rating: 8.4, goals: 2 },
-  { week: "S6", rating: 8.7, goals: 4 },
-];
 
 const initialGoals: Goal[] = [
   { label: "Goles", current: 4, total: 5 },
@@ -454,7 +445,6 @@ export default function Family() {
     }
   };
 
-  const [evolution] = useState(initialEvolution);
   const [goals, setGoals] = useState<Goal[]>(initialGoals);
 
   const [goalOpen, setGoalOpen] = useState(false);
@@ -767,26 +757,7 @@ export default function Family() {
               </TabsList>
 
               <TabsContent value="progress" className="space-y-4">
-                <Card className="p-6">
-                  <h3 className="font-semibold mb-4 flex items-center gap-2">
-                    <TrendingUp className="w-4 h-4 text-primary" /> Evolución de rendimiento
-                  </h3>
-                  <ResponsiveContainer width="100%" height={220}>
-                    <AreaChart data={evolution}>
-                      <defs>
-                        <linearGradient id="grad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="hsl(var(--primary))" stopOpacity={0.4} />
-                          <stop offset="100%" stopColor="hsl(var(--primary))" stopOpacity={0} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                      <XAxis dataKey="week" stroke="hsl(var(--muted-foreground))" fontSize={12} />
-                      <YAxis stroke="hsl(var(--muted-foreground))" fontSize={12} domain={[6, 10]} />
-                      <Tooltip contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: 8 }} />
-                      <Area type="monotone" dataKey="rating" stroke="hsl(var(--primary))" strokeWidth={2.5} fill="url(#grad)" />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </Card>
+                <MyEvolution />
 
                 {/* Resultados psicológicos propios: confidenciales (solo el deportista y su psicólogo). */}
                 <Card className="p-6">
