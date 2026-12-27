@@ -125,6 +125,10 @@
   h1, h2, h3, h4, h5, h6 {
     @apply font-display;
   }
+  /* Centradas si caben; si no, desde la primera: con `center` quedaría fuera del desplazamiento */
+  [role="tablist"] {
+    justify-content: safe center;
+  }
 }
 
 @layer utilities {
