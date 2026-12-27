@@ -8,7 +8,6 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -16,7 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { toast } from "@/hooks/use-toast";
 import {
-  Building2, MapPin, Users, Bell, Shield, Save, UserCheck,
+  Building2, MapPin, Users, Shield, Save, UserCheck,
   Mail, Phone, User as UserIcon, Loader2, Lock, FileText, type LucideIcon,
 } from "lucide-react";
 import { RegistrationsPanel } from "@/components/RegistrationsPanel";
@@ -322,8 +321,7 @@ function CoachSettings({ user }: { user: AuthUser }) {
 
 // Datos del club: persistidos en el backend (`/api/v1/club/settings/`),
 // nunca hardcodeados. Usuarios y sedes tienen su propio panel API-backed
-// (UsersPanel, VenuesPanel). Solo notificaciones y color siguen en
-// localStorage (fuera del alcance de estos cambios).
+// (UsersPanel, VenuesPanel).
 interface ClubData {
   logo: string | null;
   name: string;
@@ -352,21 +350,6 @@ const EMPTY_CLUB: ClubData = {
   timezone: "America/Bogota",
 };
 
-interface Extras {
-  notifications: {
-    attendance: boolean;
-    payments: boolean;
-    matches: boolean;
-    weeklyReport: boolean;
-  };
-}
-
-const EXTRAS_DEFAULTS: Extras = {
-  notifications: { attendance: true, payments: true, matches: true, weeklyReport: false },
-};
-
-const STORAGE_KEY = "sf_club_settings";
-
 /** Configuración completa del club: solo para el rol "admin". */
 function AdminClubSettings() {
   const { user, setUser } = useAuth();
@@ -374,7 +357,6 @@ function AdminClubSettings() {
   const [clubLoading, setClubLoading] = useState(true);
   const [clubError, setClubError] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [extras, setExtras] = useState<Extras>(EXTRAS_DEFAULTS);
 
   const loadClub = useCallback(async () => {
     setClubLoading(true);
@@ -394,13 +376,6 @@ function AdminClubSettings() {
 
   useEffect(() => { loadClub(); }, [loadClub]);
 
-  useEffect(() => {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      try { setExtras({ ...EXTRAS_DEFAULTS, ...JSON.parse(raw) }); } catch { /* ignore */ }
-    }
-  }, []);
-
   const save = async () => {
     setSaving(true);
     try {
@@ -417,7 +392,6 @@ function AdminClubSettings() {
         timezone: club.timezone,
       });
       setClub(data);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(extras));
       toast({ title: "Configuración guardada", description: "Los cambios del club se aplicaron correctamente." });
     } catch (error) {
       const detail = isAxiosError(error)
@@ -433,7 +407,6 @@ function AdminClubSettings() {
   };
 
   const set = <K extends keyof ClubData>(k: K, v: ClubData[K]) => setClub((p) => ({ ...p, [k]: v }));
-  const setExtra = <K extends keyof Extras>(k: K, v: Extras[K]) => setExtras((p) => ({ ...p, [k]: v }));
 
   // El menú lateral lee el logo del usuario: se actualiza aquí para que cambie sin recargar.
   const onLogoUploaded = (newLogo: string | null) => {
@@ -447,7 +420,7 @@ function AdminClubSettings() {
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
             <h1 className="text-2xl sm:text-3xl font-display font-bold">Configuración del club</h1>
-            <p className="text-sm text-muted-foreground mt-1">Datos, categorías, sedes, usuarios y notificaciones</p>
+            <p className="text-sm text-muted-foreground mt-1">Datos, deportistas, categorías, sedes y usuarios</p>
           </div>
           <Button onClick={save} disabled={saving || clubLoading} className="gap-2 w-full sm:w-auto">
             <Save className="w-4 h-4" /> {saving ? "Guardando..." : "Guardar cambios"}
@@ -462,7 +435,6 @@ function AdminClubSettings() {
               <TabsTrigger value="categories" className="gap-1.5"><Users className="w-4 h-4" /> Categorías</TabsTrigger>
               <TabsTrigger value="venues" className="gap-1.5"><MapPin className="w-4 h-4" /> Sedes</TabsTrigger>
               <TabsTrigger value="team" className="gap-1.5"><Shield className="w-4 h-4" /> Usuarios</TabsTrigger>
-              <TabsTrigger value="notifications" className="gap-1.5"><Bell className="w-4 h-4" /> Alertas</TabsTrigger>
             </TabsList>
           </div>
 
@@ -541,29 +513,6 @@ function AdminClubSettings() {
           {/* TEAM */}
           <TabsContent value="team">
             <UsersPanel />
-          </TabsContent>
-
-          {/* NOTIFICATIONS */}
-          <TabsContent value="notifications">
-            <Card className="p-4 sm:p-6 space-y-1">
-              {[
-                { key: "attendance" as const, title: "Asistencia", desc: "Avisar a acudientes cuando el deportista falte a un entrenamiento" },
-                { key: "payments" as const, title: "Pagos", desc: "Recordatorios de mensualidad y avisos de mora" },
-                { key: "matches" as const, title: "Partidos", desc: "Convocatorias y recordatorios de partidos" },
-                { key: "weeklyReport" as const, title: "Reporte semanal", desc: "Resumen de rendimiento y asistencia cada lunes" },
-              ].map((n) => (
-                <div key={n.key} className="flex items-start justify-between gap-4 py-3 border-b last:border-0">
-                  <div>
-                    <p className="text-sm font-medium">{n.title}</p>
-                    <p className="text-xs text-muted-foreground">{n.desc}</p>
-                  </div>
-                  <Switch
-                    checked={extras.notifications[n.key]}
-                    onCheckedChange={(v) => setExtra("notifications", { ...extras.notifications, [n.key]: v })}
-                  />
-                </div>
-              ))}
-            </Card>
           </TabsContent>
         </Tabs>
       </div>
