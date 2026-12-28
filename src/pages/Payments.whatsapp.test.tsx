@@ -1,0 +1,154 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import api from "@/lib/api";
+import Payments from "./Payments";
+
+vi.mock("@/components/DashboardLayout", () => ({
+  DashboardLayout: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { role: "aux_admin" } }) }));
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }) }));
+vi.mock("@/lib/excelReport", () => ({ downloadExcelReport: vi.fn() }));
+vi.mock("@/components/ui/select", () => ({
+  Select: ({ value, onValueChange, children }: { value: string; onValueChange: (value: string) => void; children: React.ReactNode }) => (
+    <select value={value} onChange={(e) => onValueChange(e.target.value)}>{children}</select>
+  ),
+  SelectTrigger: () => null,
+  SelectValue: () => null,
+  SelectContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  SelectItem: ({ value, children }: { value: string; children: React.ReactNode }) => <option value={value}>{children}</option>,
+}));
+vi.mock("@/lib/api", () => ({ default: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }));
+
+const iso = (days: number) => {
+  const d = new Date(Date.now() + days * 86400000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+const player = (id: string, first: string) => ({
+  id, full_name: `Deportista ${id}`, document_id: id, guardian_name: "", guardian_phone: "", category: null,
+  status: "confirmed", created_at: "2026-01-01T12:00:00Z",
+  billing: { first_payment_date: first, enrollment_fee: 0, monthly_fee: 100000, awaiting_first_payment: false, next_enrollment: null },
+  payment_standing: { paz_y_salvo: true, payment_state: "al_dia", reason: "", overdue_periods: [] },
+});
+// Dos deben la mensualidad; al tercero no le vence hasta dentro de 20 días
+const players = [player("a", iso(-3)), player("b", iso(2)), player("c", iso(20))];
+const summary = {
+  configured: true, unit_cost: 55, template: "Hola {{1}}, {{2}} debe {{3}}.",
+  total_messages: 30, total_cost: 1650, month_messages: 2, month_cost: 110, in_progress: 1, sent: 29, error: 4,
+};
+const reminder = (id: string, extra: object) => ({
+  id, created_at: "2026-12-01T15:00:00Z", player_name: `Jugador ${id}`, guardian_name: "Marta", phone: "+573001234567",
+  periods: ["2026-11", "2026-12"], amount_due: 200000, message: "Hola", status_display: "entregado", group: "sent",
+  error_message: "", cost: 55, sent_at: null, delivered_at: null, read_at: null, requested_by_name: "Ana", ...extra,
+});
+const rows = [
+  reminder("1", {}),
+  reminder("2", { group: "error", status_display: "error", error_message: "El número no tiene WhatsApp", cost: 0, phone: "+573110000000" }),
+  reminder("3", { group: "in_progress", status_display: "en cola", cost: 0 }),
+];
+
+let current: object;
+beforeEach(() => {
+  vi.clearAllMocks();
+  current = summary;
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === "/whatsapp/reminders/summary/") return { data: current };
+    if (url === "/whatsapp/reminders/") return { data: { count: rows.length, results: rows } };
+    return { data: { results: url === "/players/" ? players : [], next: null } };
+  });
+});
+
+const result = (extra = {}) => ({ data: { total: 3, queued: 2, failed: 0, skipped_not_due: 1, skipped_recent: 0, ...extra } });
+const usage = () => screen.findByRole("region", { name: "Consumo de WhatsApp" });
+const openDialog = async () => {
+  render(<Payments />, { wrapper: MemoryRouter });
+  await usage();
+  fireEvent.click(screen.getByRole("button", { name: "Notificar" }));
+  return within(screen.getByRole("dialog"));
+};
+const check = (dialog: ReturnType<typeof within>, name: string) => fireEvent.click(dialog.getByRole("checkbox", { name }));
+const send = (dialog: ReturnType<typeof within>) => act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Enviar" })); });
+const posts = () => vi.mocked(api.post).mock.calls.map(([url]) => url);
+const listCalls = () => vi.mocked(api.get).mock.calls.filter(([url]) => url === "/whatsapp/reminders/").map(([, c]) => c?.params);
+
+it("muestra en pesos el consumo total, el del mes y los estados", async () => {
+  render(<Payments />, { wrapper: MemoryRouter });
+  const bar = await usage();
+  expect(bar).toHaveTextContent(/\$1[.,]?650/);
+  expect(bar).toHaveTextContent("30 mensajes · $55 c/u");
+  expect(bar).toHaveTextContent("Este mes: $110 (2 mensajes)");
+  expect(bar).toHaveTextContent("Enviados: 29");
+  expect(bar).toHaveTextContent("En proceso: 1");
+  expect(bar).toHaveTextContent("Con error: 4");
+});
+
+it("envía solo por WhatsApp, avisa el costo antes y actualiza el consumo", async () => {
+  vi.mocked(api.post).mockResolvedValue(result());
+  const dialog = await openDialog();
+  check(dialog, "WhatsApp");
+  expect(dialog.getByText("Hola {acudiente}, {deportista} debe {saldo}.")).toBeInTheDocument();
+  expect(dialog.getByText("2 mensaje(s) · hasta $110")).toBeInTheDocument();
+  check(dialog, "Correo");
+  current = { ...summary, total_messages: 32, total_cost: 1760 };
+  await send(dialog);
+  expect(api.post).toHaveBeenCalledExactlyOnceWith("/whatsapp/reminders/", { player_ids: ["a", "b", "c"] });
+  expect(toast.success).toHaveBeenCalledWith("Recordatorios en camino", {
+    description: "2 WhatsApp en proceso de envío · 1 sin mensualidades por pagar",
+  });
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  await waitFor(async () => expect(await usage()).toHaveTextContent("32 mensajes"));
+});
+
+it("por defecto solo envía correo y sin canales no deja enviar", async () => {
+  vi.mocked(api.post).mockResolvedValue({ data: { total: 3, queued: 3, skipped: 0, failed: 0 } });
+  const dialog = await openDialog();
+  check(dialog, "Correo");
+  expect(dialog.getByRole("button", { name: "Enviar" })).toBeDisabled();
+  check(dialog, "Correo");
+  await send(dialog);
+  expect(posts()).toEqual(["/payments/notify/"]);
+});
+
+it("si falla WhatsApp, reintentar no repite el correo", async () => {
+  vi.mocked(api.post).mockImplementation(async (url) => {
+    if (url === "/payments/notify/") return { data: { total: 3, queued: 3, skipped: 0, failed: 0 } };
+    throw new Error("500");
+  });
+  const dialog = await openDialog();
+  check(dialog, "WhatsApp");
+  await send(dialog);
+  expect(toast.error).toHaveBeenCalledWith("No se pudieron enviar los WhatsApp", expect.anything());
+  expect(dialog.getByRole("checkbox", { name: "Correo" })).not.toBeChecked();
+  await send(dialog);
+  expect(posts()).toEqual(["/payments/notify/", "/whatsapp/reminders/", "/whatsapp/reminders/"]);
+});
+
+it("sin configurar en el servidor, WhatsApp queda deshabilitado", async () => {
+  current = { ...summary, configured: false };
+  const dialog = await openDialog();
+  expect(dialog.getByRole("checkbox", { name: "WhatsApp" })).toBeDisabled();
+  expect(dialog.getByText(/falta configurarlo en el servidor/)).toBeInTheDocument();
+});
+
+it("la auditoría dice a qué número, en qué quedó y cuánto costó, y filtra en el servidor", async () => {
+  render(<Payments />, { wrapper: MemoryRouter });
+  await usage();
+  fireEvent.click(screen.getByRole("button", { name: "Ver mensajes" }));
+  const row = async (name: string) => (await screen.findByText(name)).closest("tr")!;
+  expect(await row("Jugador 1")).toHaveTextContent(/\+573001234567.*Enviado.*entregado.*\$55/);
+  expect(await row("Jugador 2")).toHaveTextContent(/\+573110000000.*Error.*El número no tiene WhatsApp.*\$0/);
+  expect(await row("Jugador 3")).toHaveTextContent(/En proceso.*en cola/);
+
+  await act(async () => { fireEvent.change(screen.getByRole("combobox"), { target: { value: "error" } }); });
+  expect(listCalls().at(-1)).toEqual({ page: 1, page_size: 10, group: "error" });
+  fireEvent.change(screen.getByPlaceholderText("Buscar por nombre o número..."), { target: { value: " 311 " } });
+  await waitFor(() => expect(listCalls().at(-1)).toEqual({ page: 1, page_size: 10, group: "error", search: "311" }));
+
+  vi.mocked(api.post).mockResolvedValue({ data: null });
+  const before = listCalls().length;
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Actualizar estados" })); });
+  expect(posts()).toEqual(["/whatsapp/reminders/sync/"]);
+  expect(listCalls().length).toBeGreaterThan(before);
+});

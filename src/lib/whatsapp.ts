@@ -1,0 +1,68 @@
+import api from "@/lib/api";
+
+/** Recordatorios de mensualidad por WhatsApp (`/whatsapp/reminders/`, admin y aux_admin). */
+
+export type ReminderGroup = "in_progress" | "sent" | "error";
+
+export interface WhatsappSummary {
+  /** false si el servidor no tiene credenciales de WhatsApp */
+  configured: boolean;
+  unit_cost: number;
+  /** Texto aprobado por Meta, con {{1}} acudiente, {{2}} deportista y {{3}} saldo */
+  template: string;
+  total_messages: number;
+  total_cost: number;
+  month_messages: number;
+  month_cost: number;
+  in_progress: number;
+  sent: number;
+  error: number;
+}
+
+export interface WhatsappReminder {
+  id: string;
+  created_at: string;
+  player_name: string;
+  guardian_name: string;
+  phone: string;
+  periods: string[];
+  amount_due: number;
+  message: string;
+  status_display: string;
+  group: ReminderGroup;
+  error_message: string;
+  /** Pesos que suma al consumo: 0 en cola o con error */
+  cost: number;
+  sent_at: string | null;
+  delivered_at: string | null;
+  read_at: string | null;
+  requested_by_name: string;
+}
+
+export interface ReminderResult {
+  total: number;
+  queued: number;
+  failed: number;
+  skipped_not_due: number;
+  skipped_recent: number;
+}
+
+const URL = "/whatsapp/reminders/";
+
+export const fetchWhatsappSummary = async () => (await api.get<WhatsappSummary>(`${URL}summary/`)).data;
+
+export const fetchReminders = async (params: { page: number; page_size: number; group?: string; search?: string }) =>
+  (await api.get<{ count: number; results: WhatsappReminder[] }>(URL, { params })).data;
+
+export const sendReminders = async (playerIds: string[]) =>
+  (await api.post<ReminderResult>(URL, { player_ids: playerIds })).data;
+
+/** Pide al servidor consultar en YCloud el estado de los que siguen en proceso */
+export const syncReminders = async () => { await api.post(`${URL}sync/`); };
+
+export const describeResult = (r: ReminderResult) => [
+  `${r.queued} WhatsApp en proceso de envío`,
+  r.failed ? `${r.failed} con error` : "",
+  r.skipped_not_due ? `${r.skipped_not_due} sin mensualidades por pagar` : "",
+  r.skipped_recent ? `${r.skipped_recent} ya notificado(s) hace poco` : "",
+].filter(Boolean).join(" · ");

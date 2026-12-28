@@ -23,6 +23,8 @@ vi.mock("@/components/ui/select", () => ({
   SelectItem: ({ value, children }: { value: string; children: React.ReactNode }) => <option value={value}>{children}</option>,
 }));
 vi.mock("@/lib/api", () => ({ default: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }));
+// El canal de WhatsApp se prueba en Payments.whatsapp.test.tsx
+vi.mock("@/lib/whatsapp", () => ({ fetchWhatsappSummary: () => Promise.reject(new Error("404")) }));
 
 const FEE = 100000;
 const now = new Date();

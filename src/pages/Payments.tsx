@@ -15,7 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   AlertTriangle, CalendarCog, CheckCircle2, DollarSign,
-  Banknote, Ban, FileDown, GraduationCap, History, Loader2, Mail, MessageSquare, Plus,
+  Banknote, Ban, FileDown, GraduationCap, History, Loader2, Mail, MessageCircle, Plus,
   Search, Send, Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -27,6 +27,9 @@ import { canAccessPath } from "@/lib/access";
 import { outOfRange, type CategoryAgeAlert } from "@/lib/categoryAge";
 import { CategoryAgeNotice } from "@/components/player/CategoryAgeNotice";
 import { PlayerBillingDialog } from "@/components/PlayerBillingDialog";
+import { WhatsappRemindersPanel } from "@/components/WhatsappRemindersPanel";
+import { WhatsappUsageBar } from "@/components/WhatsappUsageBar";
+import { describeResult, fetchWhatsappSummary, sendReminders, type WhatsappSummary } from "@/lib/whatsapp";
 import { useAuth } from "@/contexts/AuthContext";
 import type { ApiPaymentStanding } from "@/pages/Players";
 import { usePagination, type PaginationState } from "@/hooks/use-pagination";
@@ -296,6 +299,8 @@ export default function Payments() {
   const [notifyTarget, setNotifyTarget] = useState<{ ids: string[] } | null>(null);
   const [chargesNotice, setChargesNotice] = useState<DebtGroup | null>(null);
   const [notifyMessage, setNotifyMessage] = useState("");
+  const [channels, setChannels] = useState({ email: true, whatsapp: false });
+  const [whatsapp, setWhatsapp] = useState<WhatsappSummary | null>(null);
   const [notifyLoading, setNotifyLoading] = useState(false);
 
   const [manualTarget, setManualTarget] = useState<ManualTarget | null>(null);
@@ -344,6 +349,13 @@ export default function Payments() {
         .catch((error) => toast.error("No se pudo verificar el pago", { description: apiErrorMessage(error) || undefined }));
     }
   }, [loadPayments, reload]);
+
+  // Si falla, Pagos sigue funcionando sin el consumo ni el canal de WhatsApp
+  const loadWhatsapp = useCallback(() => {
+    fetchWhatsappSummary().then(setWhatsapp).catch(() => undefined);
+  }, []);
+
+  useEffect(() => { loadWhatsapp(); }, [loadWhatsapp]);
 
   // ---- resúmenes por jugador ----
   const summaries = useMemo(() => {
@@ -703,7 +715,7 @@ export default function Payments() {
       ]),
     });
 
-  // ---- notificaciones (correo; SMS sin proveedor configurado) ----
+  // ---- notificaciones por correo y WhatsApp ----
   const openNotify = (ids: string[]) => {
     if (!ids.length) {
       toast.error("No hay destinatarios");
@@ -711,19 +723,18 @@ export default function Payments() {
     }
     setNotifyTarget({ ids });
     setNotifyMessage(DEFAULT_NOTIFY_MESSAGE);
+    setChannels({ email: true, whatsapp: false });
   };
 
-  const sendNotification = async () => {
-    if (!notifyTarget) return;
-    if (!notifyMessage.trim()) {
-      toast.error("Escribe un mensaje");
-      return;
-    }
-    setNotifyLoading(true);
+  /** A quiénes escribiría WhatsApp: el backend omite a quien no debe mensualidades */
+  const whatsappCount = notifyTarget?.ids.filter((id) =>
+    summaryOf(id)?.schedule.some((s) => !s.paid && isDueSoon(s.dueDate))).length ?? 0;
+
+  const notifyByEmail = async (ids: string[]) => {
     try {
       const { data } = await api.post<NotifyResult>("/payments/notify/", {
         message: notifyMessage,
-        recipients: notifyTarget.ids.map((id) => ({
+        recipients: ids.map((id) => ({
           player_id: id,
           balance: Math.round(summaryOf(id)?.debt ?? 0),
         })),
@@ -735,13 +746,47 @@ export default function Payments() {
       ].filter(Boolean).join(" · ");
       if (data.queued > 0) toast.success("Notificación procesada", { description: details });
       else toast.error("No se envió ninguna notificación", { description: details });
-      setNotifyTarget(null);
-      setSelectedIds([]);
+      return true;
     } catch {
-      toast.error("No se pudo enviar la notificación");
-    } finally {
-      setNotifyLoading(false);
+      toast.error("No se pudo enviar la notificación por correo");
+      return false;
     }
+  };
+
+  const notifyByWhatsapp = async (ids: string[]) => {
+    try {
+      const result = await sendReminders(ids);
+      const description = describeResult(result);
+      if (result.queued > 0) toast.success("Recordatorios en camino", { description });
+      else toast.error("No se envió ningún WhatsApp", { description });
+      return true;
+    } catch (error) {
+      toast.error("No se pudieron enviar los WhatsApp", { description: apiErrorMessage(error) || undefined });
+      return false;
+    } finally {
+      loadWhatsapp();
+    }
+  };
+
+  const sendNotification = async () => {
+    if (!notifyTarget) return;
+    if (channels.email && !notifyMessage.trim()) {
+      toast.error("Escribe un mensaje");
+      return;
+    }
+    setNotifyLoading(true);
+    // Si un canal falla, solo ese queda marcado: reintentar no repite el que sí salió
+    const retry = {
+      email: channels.email && !(await notifyByEmail(notifyTarget.ids)),
+      whatsapp: channels.whatsapp && !(await notifyByWhatsapp(notifyTarget.ids)),
+    };
+    setNotifyLoading(false);
+    if (retry.email || retry.whatsapp) {
+      setChannels(retry);
+      return;
+    }
+    setNotifyTarget(null);
+    setSelectedIds([]);
   };
 
   /** Avisa de nuevo, en la cuenta de cada deportista, de cobros ya enviados: nunca crea cobros */
@@ -770,7 +815,7 @@ export default function Payments() {
     if (failed) loadPayments();
   };
 
-  const openDebtTab = (target: DebtGroup["tab"]) => {
+  const openDebtTab = (target: DebtGroup["tab"] | "whatsapp") => {
     setTab(target);
     tabsRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   };
@@ -957,6 +1002,8 @@ export default function Payments() {
               </Card>
             )}
 
+            {whatsapp && <WhatsappUsageBar summary={whatsapp} onAudit={() => openDebtTab("whatsapp")} />}
+
             <Tabs ref={tabsRef} value={tab} onValueChange={setTab} className="space-y-4 scroll-mt-4">
               <TabsList className="w-full sm:w-auto overflow-x-auto justify-start">
                 <TabsTrigger value="memberships">Membresías</TabsTrigger>
@@ -964,6 +1011,7 @@ export default function Payments() {
                 <TabsTrigger value="custom">Personalizados</TabsTrigger>
                 <TabsTrigger value="premium">Premium</TabsTrigger>
                 <TabsTrigger value="history">Historial</TabsTrigger>
+                <TabsTrigger value="whatsapp">WhatsApp</TabsTrigger>
               </TabsList>
 
               {/* ── MEMBRESÍAS ── */}
@@ -1256,6 +1304,11 @@ export default function Payments() {
                   </div>
                   <ListPagination pagination={historyPagination} label="cobros" />
                 </Card>
+              </TabsContent>
+
+              {/* ── WHATSAPP ── */}
+              <TabsContent value="whatsapp">
+                <WhatsappRemindersPanel onRefresh={loadWhatsapp} />
               </TabsContent>
             </Tabs>
           </>
@@ -1625,7 +1678,7 @@ export default function Payments() {
       </Dialog>
 
       {/* ── DIÁLOGO: notificación ── */}
-      <Dialog open={!!notifyTarget} onOpenChange={(open) => !open && setNotifyTarget(null)}>
+      <Dialog open={!!notifyTarget} onOpenChange={(open) => !open && !notifyLoading && setNotifyTarget(null)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Enviar notificación</DialogTitle>
@@ -1637,25 +1690,44 @@ export default function Payments() {
           <div className="space-y-4">
             <div className="space-y-1">
               <div className="flex gap-4">
-                <label className="flex items-center gap-2 text-sm text-muted-foreground cursor-not-allowed">
-                  <Checkbox checked={false} disabled aria-label="SMS no disponible" />
-                  <MessageSquare className="w-4 h-4" />SMS
-                </label>
                 <label className="flex items-center gap-2 text-sm">
-                  <Checkbox checked disabled aria-label="Correo" />
+                  <Checkbox
+                    checked={channels.email} aria-label="Correo"
+                    onCheckedChange={(on) => setChannels({ ...channels, email: on === true })}
+                  />
                   <Mail className="w-4 h-4" />Correo
                 </label>
+                <label className={`flex items-center gap-2 text-sm ${whatsapp?.configured ? "" : "text-muted-foreground cursor-not-allowed"}`}>
+                  <Checkbox
+                    checked={channels.whatsapp} disabled={!whatsapp?.configured} aria-label="WhatsApp"
+                    onCheckedChange={(on) => setChannels({ ...channels, whatsapp: on === true })}
+                  />
+                  <MessageCircle className="w-4 h-4" />WhatsApp
+                </label>
               </div>
-              <p className="text-xs text-muted-foreground">
-                SMS no disponible: falta configurar un proveedor de SMS. Se envía solo por correo al acudiente.
-              </p>
+              {!whatsapp?.configured && (
+                <p className="text-xs text-muted-foreground">WhatsApp no está disponible: falta configurarlo en el servidor.</p>
+              )}
             </div>
-            <div>
-              <Label>Mensaje</Label>
-              <Textarea rows={5} value={notifyMessage} onChange={(e) => setNotifyMessage(e.target.value)} />
-              <p className="text-xs text-muted-foreground mt-1">Usa {"{acudiente}"}, {"{deportista}"} y {"{saldo}"}.</p>
-            </div>
-            <Button className="w-full gap-2" onClick={sendNotification} disabled={notifyLoading}>
+            {channels.email && (
+              <div>
+                <Label htmlFor="notify-message">Mensaje del correo</Label>
+                <Textarea id="notify-message" rows={5} value={notifyMessage} onChange={(e) => setNotifyMessage(e.target.value)} />
+                <p className="text-xs text-muted-foreground mt-1">Usa {"{acudiente}"}, {"{deportista}"} y {"{saldo}"}.</p>
+              </div>
+            )}
+            {channels.whatsapp && whatsapp && (
+              <div className="rounded-lg border p-3 space-y-2">
+                <p className="text-sm">
+                  {whatsapp.template.replace("{{1}}", "{acudiente}").replace("{{2}}", "{deportista}").replace("{{3}}", "{saldo}")}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Texto fijo, aprobado por WhatsApp. Solo llega a quienes deben mensualidades:{" "}
+                  <b className="text-foreground">{whatsappCount} mensaje(s) · hasta {money(whatsappCount * whatsapp.unit_cost)}</b>
+                </p>
+              </div>
+            )}
+            <Button className="w-full gap-2" onClick={sendNotification} disabled={notifyLoading || !(channels.email || (channels.whatsapp && whatsappCount > 0))}>
               {notifyLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
               Enviar
             </Button>
