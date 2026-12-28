@@ -20,6 +20,16 @@ describe("acceso del jugador", () => {
   });
 });
 
+it("el backoffice es solo de Cerebiia, y Cerebiia solo entra al backoffice", () => {
+  expect(menuFor("super_admin")).toEqual(["/backoffice"]);
+  expect(homePathFor(user("super_admin"))).toBe("/backoffice");
+  expect(canAccessPath(user("super_admin"), "/settings")).toBe(true);
+  for (const role of ["admin", "aux_admin", "coach", "psychologist", "player"] as const) {
+    expect(menuFor(role)).not.toContain("/backoffice");
+    expect(canAccessPath(user(role), "/backoffice")).toBe(false);
+  }
+});
+
 it("Contenido sigue cerrado para entrenador y psicólogo", () => {
   expect(canAccessPath(user("coach"), "/content")).toBe(false);
   expect(canAccessPath(user("psychologist"), "/content")).toBe(false);

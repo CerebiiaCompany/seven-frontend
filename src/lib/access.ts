@@ -28,6 +28,8 @@ import type { AuthUser } from "@/contexts/AuthContext";
  *                entra a Deportistas, el aviso de edad fuera de rango le sale en Pagos.
  * - player     → Portal Futbolista y Contenido, este último solo para
  *                consultar (también representa a los padres).
+ * - super_admin → Cerebiia, el proveedor: únicamente su Backoffice, que
+ *                ningún rol del club (ni admin) puede abrir.
  *
  * Configuración queda siempre disponible para cualquier rol autenticado; lo
  * que cambia por rol es qué ve dentro de esa pantalla (ver `Settings.tsx`).
@@ -35,6 +37,7 @@ import type { AuthUser } from "@/contexts/AuthContext";
 
 export const FAMILY_PATH = "/family";
 export const SETTINGS_PATH = "/settings";
+export const BACKOFFICE_PATH = "/backoffice";
 
 const COACH_PATHS = new Set([
   "/", "/players", "/coaches", "/calendar", "/attendance", "/performance", "/gamification",
@@ -52,6 +55,7 @@ export function homePathFor(user: AuthUser | null): string {
   if (user.role === "admin" || user.role === "coach") return "/";
   if (user.role === "aux_admin") return "/payments";
   if (user.role === "psychologist") return "/coaches";
+  if (user.role === "super_admin") return BACKOFFICE_PATH;
   return FAMILY_PATH;
 }
 
@@ -65,6 +69,9 @@ export function canAccessPath(user: AuthUser | null, path: string): boolean {
   // protege con `IsPlayerRole` en todos sus endpoints, así que ni admin ni
   // coach pueden usarla aunque tengan acceso al resto de pantallas.
   if (section === FAMILY_PATH) return user.role === "player";
+  if (section === BACKOFFICE_PATH || user.role === "super_admin") {
+    return section === BACKOFFICE_PATH && user.role === "super_admin";
+  }
   if (user.role === "admin") return true;
   if (user.role === "coach") return COACH_PATHS.has(section);
   if (user.role === "psychologist") return PSYCHOLOGIST_PATHS.has(section);

@@ -40,6 +40,7 @@ const ROLE_LABELS: Record<AuthUser["role"], string> = {
   coach: "Entrenador",
   psychologist: "Psicólogo",
   player: "Jugador",
+  super_admin: "Súper Admin Cerebiia",
 };
 
 /**
@@ -531,6 +532,6 @@ export default function SettingsPage() {
 
   if (user.role === "admin") return <AdminClubSettings />;
   if (user.role === "coach") return <CoachSettings user={user} />;
-  // player, aux_admin y psychologist: solo su propio perfil, sin panel administrativo.
+  // player, aux_admin, psychologist y super_admin: solo su propio perfil, sin panel administrativo.
   return <ProfileOnlySettings user={user} />;
 }

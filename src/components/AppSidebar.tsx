@@ -3,7 +3,7 @@ import { useNavigate, useLocation } from "react-router-dom";
 import {
   Bell, LayoutDashboard, Users, UserCog, Calendar, Trophy, CreditCard,
   BarChart3, Video, GraduationCap, Settings, ChevronLeft, ChevronRight,
-  Zap, FileText, ClipboardCheck, LogOut, Landmark
+  Zap, FileText, ClipboardCheck, LogOut, Landmark, Building2
 } from "lucide-react";
 import { ClubBrandMark } from "@/components/ClubBrandMark";
 import { UnreadBadge } from "@/components/Notifications";
@@ -39,6 +39,10 @@ export const navSections = [
       { icon: GraduationCap, label: "Portal Futbolista", path: "/family" },
       { icon: Video, label: "Contenido", path: "/content" },
     ],
+  },
+  {
+    label: "Cerebiia",
+    items: [{ icon: Building2, label: "Backoffice", path: "/backoffice" }],
   },
 ];
 

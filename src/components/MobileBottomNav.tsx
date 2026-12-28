@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
-import { LayoutDashboard, Trophy, Briefcase, User, Settings, LogOut } from "lucide-react";
+import { LayoutDashboard, Trophy, Briefcase, Building2, User, Settings, LogOut } from "lucide-react";
 import { navSections } from "./AppSidebar";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useAuth } from "@/contexts/AuthContext";
@@ -11,6 +11,7 @@ const TAB_META: Record<string, { label: string; icon: typeof LayoutDashboard }> 
   Principal: { label: "Principal", icon: LayoutDashboard },
   Deportivo: { label: "Deportivo", icon: Trophy },
   Administración: { label: "Admin", icon: Briefcase },
+  Cerebiia: { label: "Cerebiia", icon: Building2 },
 };
 
 export function MobileBottomNav() {

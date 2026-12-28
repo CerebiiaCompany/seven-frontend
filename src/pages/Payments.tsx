@@ -15,7 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   AlertTriangle, CalendarCog, CheckCircle2, DollarSign,
-  Banknote, Ban, FileDown, GraduationCap, History, Loader2, Mail, MessageSquare, Plus,
+  Banknote, Ban, FileDown, GraduationCap, History, Loader2, Mail, MessageCircle, Plus,
   Search, Send, Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -26,7 +26,13 @@ import { fetchAllPages } from "@/lib/pagination";
 import { canAccessPath } from "@/lib/access";
 import { outOfRange, type CategoryAgeAlert } from "@/lib/categoryAge";
 import { CategoryAgeNotice } from "@/components/player/CategoryAgeNotice";
+import { EMAIL_AVAILABLE } from "@/lib/notifyChannels";
+import { formatMobile, NotifyRecipients, toRecipient, type NotifyRecipient } from "@/components/NotifyRecipients";
 import { PlayerBillingDialog } from "@/components/PlayerBillingDialog";
+import { WhatsappRemindersPanel } from "@/components/WhatsappRemindersPanel";
+import { WhatsappSettlementsDialog } from "@/components/WhatsappSettlements";
+import { WhatsappUsageBar } from "@/components/WhatsappUsageBar";
+import { describeResult, fetchWhatsappSummary, sendReminders, updateGuardianPhone, type WhatsappSummary } from "@/lib/whatsapp";
 import { useAuth } from "@/contexts/AuthContext";
 import type { ApiPaymentStanding } from "@/pages/Players";
 import { usePagination, type PaginationState } from "@/hooks/use-pagination";
@@ -136,6 +142,9 @@ interface NotifyResult {
   skipped: number;
   failed: number;
 }
+
+/** A quiénes escribe WhatsApp: el backend omite a quien no tiene mensualidades vencidas */
+const canWhatsapp = (r: NotifyRecipient) => r.overdue > 0 && !!r.phone;
 
 const DEFAULT_NOTIFY_MESSAGE =
   "Hola {acudiente}, te recordamos que {deportista} tiene un saldo pendiente de mensualidades por {saldo} con Seven Soccer Club. ¡Gracias!";
@@ -293,9 +302,12 @@ export default function Payments() {
   const [customLoading, setCustomLoading] = useState(false);
   const [notifyingId, setNotifyingId] = useState<string | null>(null);
 
-  const [notifyTarget, setNotifyTarget] = useState<{ ids: string[] } | null>(null);
+  const [notifyTarget, setNotifyTarget] = useState<{ recipients: NotifyRecipient[]; ids: string[] } | null>(null);
   const [chargesNotice, setChargesNotice] = useState<DebtGroup | null>(null);
   const [notifyMessage, setNotifyMessage] = useState("");
+  const [channels, setChannels] = useState({ email: false, whatsapp: false });
+  const [whatsapp, setWhatsapp] = useState<WhatsappSummary | null>(null);
+  const [settlementsOpen, setSettlementsOpen] = useState(false);
   const [notifyLoading, setNotifyLoading] = useState(false);
 
   const [manualTarget, setManualTarget] = useState<ManualTarget | null>(null);
@@ -344,6 +356,13 @@ export default function Payments() {
         .catch((error) => toast.error("No se pudo verificar el pago", { description: apiErrorMessage(error) || undefined }));
     }
   }, [loadPayments, reload]);
+
+  // Si falla, Pagos sigue funcionando sin el consumo ni el canal de WhatsApp
+  const loadWhatsapp = useCallback(() => {
+    fetchWhatsappSummary().then(setWhatsapp).catch(() => undefined);
+  }, []);
+
+  useEffect(() => { loadWhatsapp(); }, [loadWhatsapp]);
 
   // ---- resúmenes por jugador ----
   const summaries = useMemo(() => {
@@ -703,27 +722,60 @@ export default function Payments() {
       ]),
     });
 
-  // ---- notificaciones (correo; SMS sin proveedor configurado) ----
-  const openNotify = (ids: string[]) => {
+  // ---- notificaciones por correo y WhatsApp ----
+  /** `chosen`: el usuario ya eligió a quiénes; si no, vienen marcados solo los que están en mora */
+  const openNotify = (ids: string[], chosen = true) => {
     if (!ids.length) {
       toast.error("No hay destinatarios");
       return;
     }
-    setNotifyTarget({ ids });
+    const wanted = new Set(ids);
+    const recipients = players.filter((p) => wanted.has(p.id))
+      .map((p) => toRecipient(p, summaryOf(p.id)))
+      .sort((a, b) => b.daysLate - a.daysLate || (a.dueIn ?? Infinity) - (b.dueIn ?? Infinity) || a.player.localeCompare(b.player));
+    const marked = recipients.filter((r) => chosen || r.overdue > 0);
+    setNotifyTarget({ recipients, ids: marked.map((r) => r.id) });
+    // Otra persona del club pudo haber avisado desde que se abrió la página
+    loadWhatsapp();
     setNotifyMessage(DEFAULT_NOTIFY_MESSAGE);
+    // WhatsApp de entrada si a alguien se le puede escribir: para el envío masivo basta con "Enviar"
+    const viaWhatsapp = !!whatsapp?.configured && (!EMAIL_AVAILABLE || marked.some(canWhatsapp));
+    setChannels({ email: EMAIL_AVAILABLE && !viaWhatsapp, whatsapp: viaWhatsapp });
   };
 
-  const sendNotification = async () => {
-    if (!notifyTarget) return;
-    if (!notifyMessage.trim()) {
-      toast.error("Escribe un mensaje");
-      return;
+  const correctPhone = async (id: string, value: string) => {
+    try {
+      const phone = await updateGuardianPhone(id, value);
+      setPlayers((prev) => prev && prev.map((p) => p.id === id ? { ...p, guardian_phone: phone } : p));
+      setNotifyTarget((prev) => prev && {
+        ...prev, recipients: prev.recipients.map((r) => r.id === id ? { ...r, phone: formatMobile(phone) } : r),
+      });
+      toast.success("Celular actualizado");
+      return true;
+    } catch (error) {
+      const invalid = isAxiosError(error) && error.response?.status === 400;
+      toast.error("No se pudo guardar el celular", {
+        description: invalid ? "Escribe un celular colombiano de 10 dígitos." : apiErrorMessage(error) || undefined,
+      });
+      return false;
     }
-    setNotifyLoading(true);
+  };
+
+  /** El servidor no repite el aviso al mismo celular hasta que pase un tiempo */
+  const recentNotice = (r: NotifyRecipient) => {
+    const found = whatsapp?.recent?.find((n) =>
+      n.player_id === r.id && formatMobile(n.phone) === r.phone && new Date(n.available_at).getTime() > Date.now());
+    return found && { sentAt: found.created_at, availableAt: found.available_at };
+  };
+  const reachable = notifyTarget?.recipients.filter((r) => notifyTarget.ids.includes(r.id) && canWhatsapp(r)) ?? [];
+  const whatsappCount = reachable.filter((r) => !recentNotice(r)).length;
+  const recentCount = reachable.length - whatsappCount;
+
+  const notifyByEmail = async (ids: string[]) => {
     try {
       const { data } = await api.post<NotifyResult>("/payments/notify/", {
         message: notifyMessage,
-        recipients: notifyTarget.ids.map((id) => ({
+        recipients: ids.map((id) => ({
           player_id: id,
           balance: Math.round(summaryOf(id)?.debt ?? 0),
         })),
@@ -735,13 +787,49 @@ export default function Payments() {
       ].filter(Boolean).join(" · ");
       if (data.queued > 0) toast.success("Notificación procesada", { description: details });
       else toast.error("No se envió ninguna notificación", { description: details });
-      setNotifyTarget(null);
-      setSelectedIds([]);
+      return true;
     } catch {
-      toast.error("No se pudo enviar la notificación");
-    } finally {
-      setNotifyLoading(false);
+      toast.error("No se pudo enviar la notificación por correo");
+      return false;
     }
+  };
+
+  const notifyByWhatsapp = async (ids: string[]) => {
+    try {
+      const result = await sendReminders(ids);
+      const description = describeResult(result);
+      if (result.queued > 0) toast.success("Recordatorios en camino", { description });
+      else if (result.skipped_recent && !result.failed) {
+        toast.info("No hacía falta enviar otro WhatsApp", { description: `${description}. No se cobró nada.` });
+      } else toast.error("No se envió ningún WhatsApp", { description });
+      return true;
+    } catch (error) {
+      toast.error("No se pudieron enviar los WhatsApp", { description: apiErrorMessage(error) || undefined });
+      return false;
+    } finally {
+      loadWhatsapp();
+    }
+  };
+
+  const sendNotification = async () => {
+    if (!notifyTarget) return;
+    if (channels.email && !notifyMessage.trim()) {
+      toast.error("Escribe un mensaje");
+      return;
+    }
+    setNotifyLoading(true);
+    // Si un canal falla, solo ese queda marcado: reintentar no repite el que sí salió
+    const retry = {
+      email: channels.email && !(await notifyByEmail(notifyTarget.ids)),
+      whatsapp: channels.whatsapp && !(await notifyByWhatsapp(notifyTarget.ids)),
+    };
+    setNotifyLoading(false);
+    if (retry.email || retry.whatsapp) {
+      setChannels(retry);
+      return;
+    }
+    setNotifyTarget(null);
+    setSelectedIds([]);
   };
 
   /** Avisa de nuevo, en la cuenta de cada deportista, de cobros ya enviados: nunca crea cobros */
@@ -770,13 +858,20 @@ export default function Payments() {
     if (failed) loadPayments();
   };
 
-  const openDebtTab = (target: DebtGroup["tab"]) => {
+  const openDebtTab = (target: DebtGroup["tab"] | "whatsapp") => {
     setTab(target);
     tabsRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   };
 
   const toggleSelect = (id: string) =>
     setSelectedIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
+
+  // Los que cumplen los filtros, en todas las páginas y no solo en la visible
+  const allSelected = filteredPlayers.length > 0 && filteredPlayers.every((p) => selectedIds.includes(p.id));
+  const toggleAll = () => {
+    const ids = filteredPlayers.map((p) => p.id);
+    setSelectedIds((prev) => allSelected ? prev.filter((id) => !ids.includes(id)) : [...new Set([...prev, ...ids])]);
+  };
 
   // ---- loading state ----
   const loading = loadingPlayers || loadingPayments;
@@ -819,7 +914,7 @@ export default function Payments() {
       <div className="flex gap-2 lg:ml-auto">
         <Button
           variant="outline" size="sm" className="gap-2"
-          onClick={() => openNotify(selectedIds.length ? selectedIds : filteredPlayers.map((p) => p.id))}
+          onClick={() => selectedIds.length ? openNotify(selectedIds) : openNotify(filteredPlayers.map((p) => p.id), false)}
         >
           <Send className="w-4 h-4" />Notificar{selectedIds.length ? ` (${selectedIds.length})` : ""}
         </Button>
@@ -957,6 +1052,14 @@ export default function Payments() {
               </Card>
             )}
 
+            {whatsapp && (
+              <WhatsappUsageBar
+                summary={whatsapp}
+                onAudit={() => openDebtTab("whatsapp")}
+                onSettlements={() => setSettlementsOpen(true)}
+              />
+            )}
+
             <Tabs ref={tabsRef} value={tab} onValueChange={setTab} className="space-y-4 scroll-mt-4">
               <TabsList className="w-full sm:w-auto overflow-x-auto justify-start">
                 <TabsTrigger value="memberships">Membresías</TabsTrigger>
@@ -964,6 +1067,7 @@ export default function Payments() {
                 <TabsTrigger value="custom">Personalizados</TabsTrigger>
                 <TabsTrigger value="premium">Premium</TabsTrigger>
                 <TabsTrigger value="history">Historial</TabsTrigger>
+                <TabsTrigger value="whatsapp">WhatsApp</TabsTrigger>
               </TabsList>
 
               {/* ── MEMBRESÍAS ── */}
@@ -976,6 +1080,20 @@ export default function Payments() {
                     </p>
                   ) : (
                     <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
+                      <div className="flex min-h-9 flex-wrap items-center gap-x-4 gap-y-1 px-4 text-sm">
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <Checkbox checked={allSelected} onCheckedChange={toggleAll} aria-label="Seleccionar todos" />
+                          Seleccionar todos ({filteredPlayers.length})
+                        </label>
+                        {selectedIds.length > 0 && (
+                          <>
+                            <span className="text-muted-foreground">{selectedIds.length} seleccionado(s)</span>
+                            <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => setSelectedIds([])}>
+                              Quitar selección
+                            </Button>
+                          </>
+                        )}
+                      </div>
                       <Table>
                         <TableHeader>
                           <TableRow>
@@ -1256,6 +1374,11 @@ export default function Payments() {
                   </div>
                   <ListPagination pagination={historyPagination} label="cobros" />
                 </Card>
+              </TabsContent>
+
+              {/* ── WHATSAPP ── */}
+              <TabsContent value="whatsapp">
+                <WhatsappRemindersPanel onRefresh={loadWhatsapp} />
               </TabsContent>
             </Tabs>
           </>
@@ -1624,40 +1747,78 @@ export default function Payments() {
         </DialogContent>
       </Dialog>
 
+      {settlementsOpen && whatsapp && (
+        <WhatsappSettlementsDialog
+          balance={whatsapp.balance} onClose={() => setSettlementsOpen(false)}
+        />
+      )}
+
       {/* ── DIÁLOGO: notificación ── */}
-      <Dialog open={!!notifyTarget} onOpenChange={(open) => !open && setNotifyTarget(null)}>
-        <DialogContent className="sm:max-w-md">
+      <Dialog open={!!notifyTarget} onOpenChange={(open) => !open && !notifyLoading && setNotifyTarget(null)}>
+        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Enviar notificación</DialogTitle>
-            <DialogDescription>
-              {notifyTarget?.ids.length} destinatario(s)
-              {notifyTarget?.ids.length === 1 ? ` · ${players.find((p) => p.id === notifyTarget.ids[0])?.full_name ?? ""}` : ""}
-            </DialogDescription>
+            <DialogDescription>{notifyTarget?.ids.length} de {notifyTarget?.recipients.length} seleccionado(s)</DialogDescription>
           </DialogHeader>
-          <div className="space-y-4">
+          <div className="space-y-4 min-w-0">
+            {notifyTarget && (
+              <NotifyRecipients
+                recipients={notifyTarget.recipients} selected={notifyTarget.ids}
+                recentOf={recentNotice} disabled={notifyLoading}
+                onChange={(ids) => setNotifyTarget({ ...notifyTarget, ids })}
+                onPhoneChange={isAdmin ? correctPhone : undefined}
+              />
+            )}
             <div className="space-y-1">
               <div className="flex gap-4">
-                <label className="flex items-center gap-2 text-sm text-muted-foreground cursor-not-allowed">
-                  <Checkbox checked={false} disabled aria-label="SMS no disponible" />
-                  <MessageSquare className="w-4 h-4" />SMS
+                <label className={`flex items-center gap-2 text-sm ${EMAIL_AVAILABLE ? "" : "text-muted-foreground cursor-not-allowed"}`}>
+                  <Checkbox
+                    checked={channels.email} disabled={!EMAIL_AVAILABLE} aria-label="Correo"
+                    onCheckedChange={(on) => setChannels({ ...channels, email: on === true })}
+                  />
+                  <Mail className="w-4 h-4" />Correo{!EMAIL_AVAILABLE && " (no disponible)"}
                 </label>
-                <label className="flex items-center gap-2 text-sm">
-                  <Checkbox checked disabled aria-label="Correo" />
-                  <Mail className="w-4 h-4" />Correo
+                <label className={`flex items-center gap-2 text-sm ${whatsapp?.configured ? "" : "text-muted-foreground cursor-not-allowed"}`}>
+                  <Checkbox
+                    checked={channels.whatsapp} disabled={!whatsapp?.configured} aria-label="WhatsApp"
+                    onCheckedChange={(on) => setChannels({ ...channels, whatsapp: on === true })}
+                  />
+                  <MessageCircle className="w-4 h-4" />WhatsApp
                 </label>
               </div>
-              <p className="text-xs text-muted-foreground">
-                SMS no disponible: falta configurar un proveedor de SMS. Se envía solo por correo al acudiente.
-              </p>
+              {!whatsapp?.configured && (
+                <p className="text-xs text-muted-foreground">WhatsApp no está disponible: falta configurarlo en el servidor.</p>
+              )}
             </div>
-            <div>
-              <Label>Mensaje</Label>
-              <Textarea rows={5} value={notifyMessage} onChange={(e) => setNotifyMessage(e.target.value)} />
-              <p className="text-xs text-muted-foreground mt-1">Usa {"{acudiente}"}, {"{deportista}"} y {"{saldo}"}.</p>
-            </div>
-            <Button className="w-full gap-2" onClick={sendNotification} disabled={notifyLoading}>
+            {channels.email && (
+              <div>
+                <Label htmlFor="notify-message">Mensaje del correo</Label>
+                <Textarea id="notify-message" rows={5} value={notifyMessage} onChange={(e) => setNotifyMessage(e.target.value)} />
+                <p className="text-xs text-muted-foreground mt-1">Usa {"{acudiente}"}, {"{deportista}"} y {"{saldo}"}.</p>
+              </div>
+            )}
+            {channels.whatsapp && whatsapp && (
+              <div className="rounded-lg border p-3 space-y-2">
+                <p className="text-sm">
+                  {whatsapp.template.replace("{{1}}", "{acudiente}").replace("{{2}}", "{deportista}").replace("{{3}}", "{saldo}")}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Texto fijo, aprobado por WhatsApp. Solo llega a quienes tienen mensualidades vencidas:{" "}
+                  <b className="text-foreground">{whatsappCount} mensaje(s) · hasta {money(whatsappCount * whatsapp.unit_cost)}</b>
+                </p>
+                {recentCount > 0 && (
+                  <p role="status" className="text-xs text-[hsl(var(--kpi-amber))]">
+                    {recentCount === 1 ? "A 1 acudiente ya se le avisó" : `A ${recentCount} acudientes ya se les avisó`} hace
+                    poco: para no molestar ni cobrar doble, no se repite todavía.
+                  </p>
+                )}
+              </div>
+            )}
+            <Button className="w-full gap-2" onClick={sendNotification} disabled={notifyLoading || !notifyTarget?.ids.length || !(channels.email || (channels.whatsapp && whatsappCount > 0))}>
               {notifyLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              Enviar
+              {channels.whatsapp && !channels.email && whatsapp && whatsappCount > 0
+                ? `Enviar ${whatsappCount} WhatsApp · ${money(whatsappCount * whatsapp.unit_cost)}`
+                : "Enviar"}
             </Button>
           </div>
         </DialogContent>
