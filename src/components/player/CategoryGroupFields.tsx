@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -9,14 +9,23 @@ interface CategoryGroupFieldsProps {
   value: CategoryGroupValue;
   onChange: (value: CategoryGroupValue) => void;
   disabled?: boolean;
+  /** Para cambiar de categoría: propone una, omite la actual y muestra el rango de edad de cada una. */
+  change?: { suggestedId: string | null; currentId: string };
 }
 
-/** Selectores de categoría activa y grupo. Carga las categorías al montarse. */
-export function CategoryGroupFields({ value, onChange, disabled }: CategoryGroupFieldsProps) {
+/**
+ * Selectores de categoría activa y grupo. Carga las categorías al montarse.
+ *
+ * Al elegir una opción por código, el Select de Radix avisa un valor vacío antes
+ * de tenerla en la lista: se ignora, o borraría la elección.
+ */
+export function CategoryGroupFields({ value, onChange, disabled, change }: CategoryGroupFieldsProps) {
   const [categories, setCategories] = useState<CategoryOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const { category, groupId } = value;
+  const suggestion = useRef(change?.suggestedId);
+  const options = categories.filter((c) => c.id !== change?.currentId);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -33,6 +42,14 @@ export function CategoryGroupFields({ value, onChange, disabled }: CategoryGroup
 
   useEffect(() => { load(); }, [load]);
 
+  // Solo al cargar: después manda lo que elija la persona.
+  useEffect(() => {
+    const suggested = categories.find((c) => c.id === suggestion.current);
+    if (!suggested) return;
+    suggestion.current = null;
+    onChange({ category: suggested, groupId: suggested.groups.length === 1 ? suggested.groups[0].id : "" });
+  }, [categories, onChange]);
+
   return (
     <>
       <div>
@@ -45,22 +62,24 @@ export function CategoryGroupFields({ value, onChange, disabled }: CategoryGroup
         ) : (
           <Select
             value={category?.id ?? ""}
-            onValueChange={(id) => onChange({ category: categories.find((c) => c.id === id) ?? null, groupId: "" })}
-            disabled={disabled || loading || categories.length === 0}
+            onValueChange={(id) => id && onChange({ category: categories.find((c) => c.id === id) ?? null, groupId: "" })}
+            disabled={disabled || loading || options.length === 0}
           >
             <SelectTrigger id="player-category">
               <SelectValue
                 placeholder={
                   loading
                     ? "Cargando categorías..."
-                    : categories.length === 0
-                    ? "No hay categorías creadas"
+                    : options.length === 0
+                    ? change ? "No hay otras categorías" : "No hay categorías creadas"
                     : "Selecciona una categoría"
                 }
               />
             </SelectTrigger>
             <SelectContent>
-              {categories.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+              {options.map((c) => (
+                <SelectItem key={c.id} value={c.id}>{change && c.age_range ? `${c.name} (${c.age_range})` : c.name}</SelectItem>
+              ))}
             </SelectContent>
           </Select>
         )}
@@ -71,7 +90,7 @@ export function CategoryGroupFields({ value, onChange, disabled }: CategoryGroup
         {category && category.groups.length === 0 ? (
           <p className="text-xs text-muted-foreground mt-1.5">Esta categoría no tiene grupos creados.</p>
         ) : (
-          <Select value={groupId} onValueChange={(id) => onChange({ category, groupId: id })} disabled={disabled || !category}>
+          <Select value={groupId} onValueChange={(id) => id && onChange({ category, groupId: id })} disabled={disabled || !category}>
             <SelectTrigger id="player-group">
               <SelectValue placeholder={category ? "Selecciona un grupo" : "Selecciona primero una categoría"} />
             </SelectTrigger>

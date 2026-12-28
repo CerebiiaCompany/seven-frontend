@@ -23,6 +23,9 @@ import api from "@/lib/api";
 import { downloadExcelReport, type ExcelReport } from "@/lib/excelReport";
 import { buildSchedule, enrollmentOwed, hasBillingGaps, isDueSoon, pad, type PlayerBilling } from "@/lib/billing";
 import { fetchAllPages } from "@/lib/pagination";
+import { canAccessPath } from "@/lib/access";
+import { outOfRange, type CategoryAgeAlert } from "@/lib/categoryAge";
+import { CategoryAgeNotice } from "@/components/player/CategoryAgeNotice";
 import { PlayerBillingDialog } from "@/components/PlayerBillingDialog";
 import { useAuth } from "@/contexts/AuthContext";
 import type { ApiPaymentStanding } from "@/pages/Players";
@@ -67,6 +70,7 @@ export interface ApiPlayer {
   /** Fecha y valores de cobro; los calcula y valida el backend */
   billing: PlayerBilling | null;
   payment_standing: ApiPaymentStanding | null;
+  category_age_alert?: CategoryAgeAlert | null;
 }
 
 /** Pago del backend */
@@ -890,6 +894,11 @@ export default function Payments() {
                 </Card>
               ))}
             </div>
+
+            {/* Solo para quien no entra a Deportistas (auxiliar): allí está el mismo aviso */}
+            {!canAccessPath(user, "/players") && (
+              <CategoryAgeNotice players={players.flatMap((p) => outOfRange(p) ?? [])} onChanged={() => { reload(); }} />
+            )}
 
             {/* Deuda: lo vencido y los cobros enviados sin pagar */}
             {debtorCount > 0 && (
