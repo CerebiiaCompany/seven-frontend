@@ -45,6 +45,9 @@ interface EventItem {
   notes?: string;
   /** Partido sin convocatoria todavía. */
   callUpPending: boolean;
+  /** Permisos que calcula el backend; sin el dato se ofrecen y decide el servidor. */
+  canDelete: boolean;
+  canTakeAttendance: boolean;
 }
 
 interface CallUpDetail {
@@ -77,6 +80,8 @@ interface ApiTrainingSession {
   status: string;
   notes: string;
   call_up_pending?: boolean;
+  can_delete?: boolean;
+  can_take_attendance?: boolean;
 }
 
 interface NamedRef {
@@ -148,6 +153,8 @@ const mapEvent = (r: ApiTrainingSession): EventItem => {
     group: r.group || undefined,
     notes: r.notes || undefined,
     callUpPending: !!r.call_up_pending,
+    canDelete: r.can_delete !== false,
+    canTakeAttendance: r.can_take_attendance !== false,
   };
 };
 
@@ -593,8 +600,8 @@ export default function CalendarPage() {
       setUpcomingEvents((prev) => prev.filter((e) => e.id !== event.id));
       setSelected(null);
       toast.success(event.type === "match" ? "Partido cancelado: se avisó a los deportistas" : "Evento eliminado");
-    } catch {
-      toast.error("No se pudo eliminar el evento");
+    } catch (error) {
+      toast.error(apiErrorMessage(error) || "No se pudo eliminar el evento");
     }
   };
 
@@ -1241,40 +1248,44 @@ export default function CalendarPage() {
                   </div>
                 )}
                 <div className="flex flex-wrap gap-2 pt-1">
-                  <Button size="sm" className="gap-2 flex-1" asChild>
-                    <Link to={`/attendance?session=${selected.id}`}><ClipboardCheck className="w-4 h-4" /> Pasar asistencia</Link>
-                  </Button>
+                  {selected.canTakeAttendance && (
+                    <Button size="sm" className="gap-2 flex-1" asChild>
+                      <Link to={`/attendance?session=${selected.id}`}><ClipboardCheck className="w-4 h-4" /> Pasar asistencia</Link>
+                    </Button>
+                  )}
                   <Button size="sm" variant="outline" className="gap-2" onClick={() => toast.info("Edición de evento próximamente")}>
                     <Pencil className="w-4 h-4" /> Editar
                   </Button>
-                  <AlertDialog>
-                    <AlertDialogTrigger asChild>
-                      <Button size="sm" variant="destructive" className="gap-2">
-                        <Trash2 className="w-4 h-4" /> Eliminar
-                      </Button>
-                    </AlertDialogTrigger>
-                    <AlertDialogContent>
-                      <AlertDialogHeader>
-                        <AlertDialogTitle>
-                          {selected.type === "match" ? "¿Eliminar y cancelar este partido?" : "¿Eliminar este evento?"}
-                        </AlertDialogTitle>
-                        <AlertDialogDescription>
-                          {selected.type === "match"
-                            ? `"${selected.title}" se quitará del calendario. Los deportistas convocados de la categoría recibirán una notificación de "Partido cancelado".`
-                            : `"${selected.title}" se quitará del calendario.`}
-                        </AlertDialogDescription>
-                      </AlertDialogHeader>
-                      <AlertDialogFooter>
-                        <AlertDialogCancel>Volver</AlertDialogCancel>
-                        <AlertDialogAction
-                          className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                          onClick={() => removeEvent(selected)}
-                        >
-                          {selected.type === "match" ? "Eliminar y avisar" : "Eliminar"}
-                        </AlertDialogAction>
-                      </AlertDialogFooter>
-                    </AlertDialogContent>
-                  </AlertDialog>
+                  {selected.canDelete && (
+                    <AlertDialog>
+                      <AlertDialogTrigger asChild>
+                        <Button size="sm" variant="destructive" className="gap-2">
+                          <Trash2 className="w-4 h-4" /> Eliminar
+                        </Button>
+                      </AlertDialogTrigger>
+                      <AlertDialogContent>
+                        <AlertDialogHeader>
+                          <AlertDialogTitle>
+                            {selected.type === "match" ? "¿Eliminar y cancelar este partido?" : "¿Eliminar este evento?"}
+                          </AlertDialogTitle>
+                          <AlertDialogDescription>
+                            {selected.type === "match"
+                              ? `"${selected.title}" se quitará del calendario. Los deportistas convocados de la categoría recibirán una notificación de "Partido cancelado".`
+                              : `"${selected.title}" se quitará del calendario.`}
+                          </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                          <AlertDialogCancel>Volver</AlertDialogCancel>
+                          <AlertDialogAction
+                            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                            onClick={() => removeEvent(selected)}
+                          >
+                            {selected.type === "match" ? "Eliminar y avisar" : "Eliminar"}
+                          </AlertDialogAction>
+                        </AlertDialogFooter>
+                      </AlertDialogContent>
+                    </AlertDialog>
+                  )}
                 </div>
               </div>
             </>

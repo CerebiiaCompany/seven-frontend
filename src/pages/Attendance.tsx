@@ -283,8 +283,10 @@ export default function Attendance() {
       data.roster.forEach((p) => { if (p.status) initial[p.player_id] = p.status; });
       resetAutosave(initial);
       setCurrent(initial);
-    } catch {
-      if (rosterRequestRef.current === requestId) toast.error("No se pudo cargar el listado de convocados");
+    } catch (error) {
+      if (rosterRequestRef.current !== requestId) return;
+      setRoster([]); // que no quede a la vista el listado de la sesión anterior
+      toast.error(apiErrorMessage(error) ?? "No se pudo cargar el listado de convocados");
     } finally {
       if (rosterRequestRef.current === requestId) setRosterLoading(false);
     }
@@ -407,7 +409,7 @@ export default function Attendance() {
               </div>
 
               {!sessionsLoading && !sessions.length ? (
-                <p className="text-sm text-muted-foreground py-8 text-center">No hay sesiones programadas para hoy en el calendario.</p>
+                <p className="text-sm text-muted-foreground py-8 text-center">No tienes sesiones de hoy para pasar asistencia.</p>
               ) : displaySession && (
                 <>
                   <div className="flex flex-wrap items-center gap-2 text-xs">
