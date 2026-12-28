@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { ScheduleItem } from "@/lib/billing";
@@ -76,11 +76,18 @@ interface Props {
   onChange: (ids: string[]) => void;
   /** Sin esto no se puede corregir el celular; devuelve si se guardó */
   onPhoneChange?: (id: string, phone: string) => Promise<boolean>;
+  /** Avisa si hay un celular a medio corregir: enviar así usaría el número anterior */
+  onEditingChange?: (editing: boolean) => void;
 }
 
 /** A quién avisar: cuánto debe cada acudiente y desde hace cuánto. */
-export function NotifyRecipients({ recipients, selected, recentOf, disabled, onChange, onPhoneChange }: Props) {
+export function NotifyRecipients({ recipients, selected, recentOf, disabled, onChange, onPhoneChange, onEditingChange }: Props) {
   const [editing, setEditing] = useState<{ id: string; phone: string; saving: boolean } | null>(null);
+  const isEditing = editing !== null;
+  useEffect(() => {
+    onEditingChange?.(isEditing);
+    return () => onEditingChange?.(false);
+  }, [isEditing, onEditingChange]);
   const chosen = new Set(selected);
 
   const savePhone = async (event: React.FormEvent) => {
