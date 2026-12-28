@@ -26,12 +26,12 @@ import { fetchAllPages } from "@/lib/pagination";
 import { canAccessPath } from "@/lib/access";
 import { outOfRange, type CategoryAgeAlert } from "@/lib/categoryAge";
 import { CategoryAgeNotice } from "@/components/player/CategoryAgeNotice";
-import { NotifyRecipients, toRecipient, type NotifyRecipient } from "@/components/NotifyRecipients";
+import { formatMobile, NotifyRecipients, toRecipient, type NotifyRecipient } from "@/components/NotifyRecipients";
 import { PlayerBillingDialog } from "@/components/PlayerBillingDialog";
 import { WhatsappRemindersPanel } from "@/components/WhatsappRemindersPanel";
 import { WhatsappSettlementsDialog } from "@/components/WhatsappSettlements";
 import { WhatsappUsageBar } from "@/components/WhatsappUsageBar";
-import { describeResult, fetchWhatsappSummary, sendReminders, type WhatsappSummary } from "@/lib/whatsapp";
+import { describeResult, fetchWhatsappSummary, sendReminders, updateGuardianPhone, type WhatsappSummary } from "@/lib/whatsapp";
 import { useAuth } from "@/contexts/AuthContext";
 import type { ApiPaymentStanding } from "@/pages/Players";
 import { usePagination, type PaginationState } from "@/hooks/use-pagination";
@@ -141,6 +141,9 @@ interface NotifyResult {
   skipped: number;
   failed: number;
 }
+
+/** A quiénes escribe WhatsApp: el backend omite a quien no tiene mensualidades vencidas */
+const canWhatsapp = (r: NotifyRecipient) => r.overdue > 0 && !!r.phone;
 
 const DEFAULT_NOTIFY_MESSAGE =
   "Hola {acudiente}, te recordamos que {deportista} tiene un saldo pendiente de mensualidades por {saldo} con Seven Soccer Club. ¡Gracias!";
@@ -729,14 +732,33 @@ export default function Payments() {
     const recipients = players.filter((p) => wanted.has(p.id))
       .map((p) => toRecipient(p, summaryOf(p.id)))
       .sort((a, b) => b.daysLate - a.daysLate || (a.dueIn ?? Infinity) - (b.dueIn ?? Infinity) || a.player.localeCompare(b.player));
-    setNotifyTarget({ recipients, ids: recipients.filter((r) => chosen || r.overdue > 0).map((r) => r.id) });
+    const marked = recipients.filter((r) => chosen || r.overdue > 0);
+    setNotifyTarget({ recipients, ids: marked.map((r) => r.id) });
     setNotifyMessage(DEFAULT_NOTIFY_MESSAGE);
-    setChannels({ email: true, whatsapp: false });
+    // WhatsApp de entrada si a alguien se le puede escribir: para el envío masivo basta con "Enviar"
+    const viaWhatsapp = !!whatsapp?.configured && marked.some(canWhatsapp);
+    setChannels({ email: !viaWhatsapp, whatsapp: viaWhatsapp });
   };
 
-  /** A quiénes escribiría WhatsApp: el backend omite a quien no tiene mensualidades vencidas */
-  const whatsappCount = notifyTarget?.recipients.filter((r) =>
-    notifyTarget.ids.includes(r.id) && r.overdue > 0 && r.phone).length ?? 0;
+  const correctPhone = async (id: string, value: string) => {
+    try {
+      const phone = await updateGuardianPhone(id, value);
+      setPlayers((prev) => prev && prev.map((p) => p.id === id ? { ...p, guardian_phone: phone } : p));
+      setNotifyTarget((prev) => prev && {
+        ...prev, recipients: prev.recipients.map((r) => r.id === id ? { ...r, phone: formatMobile(phone) } : r),
+      });
+      toast.success("Celular actualizado");
+      return true;
+    } catch (error) {
+      const invalid = isAxiosError(error) && error.response?.status === 400;
+      toast.error("No se pudo guardar el celular", {
+        description: invalid ? "Escribe un celular colombiano de 10 dígitos." : apiErrorMessage(error) || undefined,
+      });
+      return false;
+    }
+  };
+
+  const whatsappCount = notifyTarget?.recipients.filter((r) => notifyTarget.ids.includes(r.id) && canWhatsapp(r)).length ?? 0;
 
   const notifyByEmail = async (ids: string[]) => {
     try {
@@ -1709,6 +1731,7 @@ export default function Payments() {
               <NotifyRecipients
                 recipients={notifyTarget.recipients} selected={notifyTarget.ids} disabled={notifyLoading}
                 onChange={(ids) => setNotifyTarget({ ...notifyTarget, ids })}
+                onPhoneChange={isAdmin ? correctPhone : undefined}
               />
             )}
             <div className="space-y-1">
@@ -1752,7 +1775,9 @@ export default function Payments() {
             )}
             <Button className="w-full gap-2" onClick={sendNotification} disabled={notifyLoading || !notifyTarget?.ids.length || !(channels.email || (channels.whatsapp && whatsappCount > 0))}>
               {notifyLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              Enviar
+              {channels.whatsapp && !channels.email && whatsapp && whatsappCount > 0
+                ? `Enviar ${whatsappCount} WhatsApp · ${money(whatsappCount * whatsapp.unit_cost)}`
+                : "Enviar"}
             </Button>
           </div>
         </DialogContent>

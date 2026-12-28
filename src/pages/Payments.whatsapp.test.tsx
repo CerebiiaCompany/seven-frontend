@@ -21,7 +21,7 @@ vi.mock("@/components/ui/select", () => ({
   SelectContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   SelectItem: ({ value, children }: { value: string; children: React.ReactNode }) => <option value={value}>{children}</option>,
 }));
-vi.mock("@/lib/api", () => ({ default: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }));
+vi.mock("@/lib/api", () => ({ default: { get: vi.fn(), post: vi.fn(), patch: vi.fn() } }));
 
 const iso = (days: number) => {
   const d = new Date(Date.now() + days * 86400000);
@@ -31,7 +31,7 @@ const player = (id: string, first: string) => ({
   id, full_name: `Deportista ${id}`, document_id: id, guardian_name: "Marta", guardian_phone: "300 123 4567", category: null,
   status: "confirmed", created_at: "2026-01-01T12:00:00Z",
   billing: { first_payment_date: first, enrollment_fee: 0, monthly_fee: 100000, awaiting_first_payment: false, next_enrollment: null },
-  payment_standing: { paz_y_salvo: true, payment_state: "al_dia", reason: "", overdue_periods: [] },
+  payment_standing: { paz_y_salvo: true, payment_state: first < iso(0) ? "atrasado" : "al_dia", reason: "", overdue_periods: [] },
 });
 // Solo la primera está vencida; a la segunda le vence en 2 días y al tercero no le vence hasta dentro de 20 días
 const players = [player("a", iso(-3)), player("b", iso(2)), player("c", iso(20))];
@@ -78,7 +78,7 @@ const openDialog = async () => {
 };
 const everyone = (dialog: ReturnType<typeof within>) => fireEvent.click(dialog.getByRole("button", { name: "Todos (3)" }));
 const check = (dialog: ReturnType<typeof within>, name: string) => fireEvent.click(dialog.getByRole("checkbox", { name }));
-const send = (dialog: ReturnType<typeof within>) => act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Enviar" })); });
+const send = (dialog: ReturnType<typeof within>) => act(async () => { fireEvent.click(dialog.getByRole("button", { name: /^Enviar/ })); });
 const posts = () => vi.mocked(api.post).mock.calls.map(([url]) => url);
 const listCalls = () => vi.mocked(api.get).mock.calls.filter(([url]) => url === "/whatsapp/reminders/").map(([, c]) => c?.params);
 
@@ -97,10 +97,8 @@ it("envía solo por WhatsApp, avisa el costo antes y actualiza el consumo", asyn
   vi.mocked(api.post).mockResolvedValue(result());
   const dialog = await openDialog();
   everyone(dialog);
-  check(dialog, "WhatsApp");
   expect(dialog.getByText("Hola {acudiente}, {deportista} debe {saldo}.")).toBeInTheDocument();
   expect(dialog.getByText("1 mensaje(s) · hasta $55")).toBeInTheDocument();
-  check(dialog, "Correo");
   current = { ...summary, total_messages: 31, total_cost: 1705 };
   await send(dialog);
   expect(api.post).toHaveBeenCalledExactlyOnceWith("/whatsapp/reminders/", { player_ids: ["a", "b", "c"] });
@@ -131,9 +129,7 @@ it("muestra cuánto y hace cuánto debe cada acudiente, y deja elegir a quién a
     expect(dialog.getByText("1 de 4 seleccionado(s)")).toBeInTheDocument();
     fireEvent.click(within(rows[1]).getByRole("checkbox"));
     fireEvent.click(within(rows[0]).getByRole("checkbox"));
-    check(dialog, "Correo");
-    check(dialog, "WhatsApp");
-    expect(dialog.getByText("1 mensaje(s) · hasta $55")).toBeInTheDocument();
+    expect(dialog.getByRole("button", { name: "Enviar 1 WhatsApp · $55" })).toBeEnabled();
     await send(dialog);
     expect(api.post).toHaveBeenCalledExactlyOnceWith("/whatsapp/reminders/", { player_ids: ["a"] });
   } finally {
@@ -149,7 +145,6 @@ it("muestra a qué número llega y avisa si no sirve para WhatsApp", async () =>
     expect(invalid).toHaveTextContent("Sin celular válido");
     expect(valid).toHaveTextContent("Marta");
     expect(valid).toHaveTextContent("+57 300 123 4567");
-    check(dialog, "WhatsApp");
     // Los dos están en mora, pero solo a uno se le puede escribir
     expect(dialog.getByText("1 mensaje(s) · hasta $55")).toBeInTheDocument();
   } finally {
@@ -157,10 +152,46 @@ it("muestra a qué número llega y avisa si no sirve para WhatsApp", async () =>
   }
 });
 
-it("por defecto solo envía correo y sin canales no deja enviar", async () => {
+it("a los que están en mora se les avisa por WhatsApp en dos clics", async () => {
+  vi.mocked(api.post).mockResolvedValue(result({ total: 1, skipped_not_due: 0 }));
+  render(<Payments />, { wrapper: MemoryRouter });
+  await usage();
+  fireEvent.click(screen.getByRole("button", { name: "Notificar mensualidades" }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Enviar 1 WhatsApp · $55" })); });
+  expect(api.post).toHaveBeenCalledExactlyOnceWith("/whatsapp/reminders/", { player_ids: ["a"] });
+});
+
+it("el admin corrige el celular sin salir de la ventana", async () => {
+  auth.role = "admin";
+  players.push({ ...player("d", iso(-10)), guardian_phone: "" });
+  try {
+    const dialog = await openDialog();
+    expect(dialog.getByRole("button", { name: "Enviar 1 WhatsApp · $55" })).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole("button", { name: "Corregir celular del acudiente de Deportista d" }));
+    fireEvent.change(dialog.getByLabelText("Celular del acudiente"), { target: { value: "3110000000" } });
+    vi.mocked(api.patch).mockRejectedValueOnce(new Error("500")).mockResolvedValueOnce({ data: { phone: "+573110000000" } });
+    const save = () => act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Guardar" })); });
+    await save();
+    expect(toast.error).toHaveBeenCalledWith("No se pudo guardar el celular", expect.anything());
+    expect(dialog.getByLabelText("Celular del acudiente")).toHaveValue("3110000000");
+    await save();
+    expect(api.patch).toHaveBeenLastCalledWith("/whatsapp/guardian-phone/d/", { phone: "3110000000" });
+    expect(dialog.getAllByRole("listitem")[0]).toHaveTextContent("+57 311 000 0000");
+    expect(dialog.getByRole("button", { name: "Enviar 2 WhatsApp · $110" })).toBeInTheDocument();
+  } finally {
+    players.pop();
+  }
+});
+
+it("el auxiliar no puede corregir celulares", async () => {
+  const dialog = await openDialog();
+  expect(dialog.queryByRole("button", { name: /Corregir/ })).not.toBeInTheDocument();
+});
+
+it("se puede enviar solo por correo, y sin canales no deja enviar", async () => {
   vi.mocked(api.post).mockResolvedValue({ data: { total: 3, queued: 3, skipped: 0, failed: 0 } });
   const dialog = await openDialog();
-  check(dialog, "Correo");
+  check(dialog, "WhatsApp");
   expect(dialog.getByRole("button", { name: "Enviar" })).toBeDisabled();
   check(dialog, "Correo");
   await send(dialog);
@@ -173,7 +204,7 @@ it("si falla WhatsApp, reintentar no repite el correo", async () => {
     throw new Error("500");
   });
   const dialog = await openDialog();
-  check(dialog, "WhatsApp");
+  check(dialog, "Correo");
   await send(dialog);
   expect(toast.error).toHaveBeenCalledWith("No se pudieron enviar los WhatsApp", expect.anything());
   expect(dialog.getByRole("checkbox", { name: "Correo" })).not.toBeChecked();

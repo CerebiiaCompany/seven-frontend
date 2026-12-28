@@ -76,6 +76,10 @@ export const sendReminders = async (playerIds: string[]) =>
 /** Pide al servidor retomar los envíos que quedaron a medias; los estados los avisa Meta */
 export const syncReminders = async () => { await api.post(`${URL}sync/`); };
 
+/** Corrige el celular del acudiente (solo admin); devuelve el número como quedó guardado */
+export const updateGuardianPhone = async (playerId: string, phone: string) =>
+  (await api.patch<{ phone: string }>(`/whatsapp/guardian-phone/${playerId}/`, { phone })).data.phone;
+
 const SETTLEMENTS_URL = "/whatsapp/settlements/";
 
 export const fetchSettlements = () => fetchAllPages<WhatsappSettlement>(SETTLEMENTS_URL);
