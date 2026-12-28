@@ -11,7 +11,8 @@ import { cn } from "@/lib/utils";
 export interface CallUpPlayer {
   player_id: string;
   full_name: string;
-  document_id: string;
+  /** Vacío o ausente para quien no puede editar la convocatoria. */
+  document_id?: string;
   group: string | null;
   position: string;
   /** `true` si está a paz y salvo (sin mensualidades vencidas). */
@@ -42,7 +43,7 @@ export function MatchCallUpPicker({ players, loading, error, onRetry, selected, 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return q
-      ? players.filter((p) => p.full_name.toLowerCase().includes(q) || p.document_id.toLowerCase().includes(q))
+      ? players.filter((p) => p.full_name.toLowerCase().includes(q) || !!p.document_id?.toLowerCase().includes(q))
       : players;
   }, [players, query]);
   const selectable = players.filter(canSelect);

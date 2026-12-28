@@ -41,7 +41,6 @@ interface ApiSessionBrief {
 interface RosterPlayer {
   player_id: string;
   full_name: string;
-  document_id: string;
   status: Status | null;
   /** Tiene registro en esta sesión pero ya no está en su categoría/grupo (cambió de grupo después). */
   left_roster?: boolean;
