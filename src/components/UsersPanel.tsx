@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { isAxiosError } from "axios";
 import api from "@/lib/api";
+import { apiErrorMessage } from "@/lib/apiError";
 import { cn } from "@/lib/utils";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -146,7 +147,7 @@ export function UsersPanel() {
       toast({ title: "Rol actualizado", description: `${user.full_name} ahora es ${data.role_display}.` });
     } catch (error) {
       setUsers((prev) => prev.map((u) => (u.id === user.id ? { ...u, role: previous } : u)));
-      toast({ title: "No se pudo actualizar el rol", variant: "destructive" });
+      toast({ title: "No se pudo actualizar el rol", description: apiErrorMessage(error, "Inténtalo de nuevo."), variant: "destructive" });
     }
   };
 
