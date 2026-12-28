@@ -1,14 +1,20 @@
-import { render, screen } from "@testing-library/react";
+import { AxiosError, type AxiosResponse } from "axios";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import api from "@/lib/api";
 import { UsersPanel } from "./UsersPanel";
 
-vi.mock("@/lib/api", () => ({ default: { get: vi.fn() } }));
+vi.mock("@/lib/api", () => ({ default: { get: vi.fn(), patch: vi.fn() } }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "admin" } }) }));
+
+const toast = vi.hoisted(() => vi.fn());
+vi.mock("@/hooks/use-toast", () => ({ toast, useToast: () => ({ toast }) }));
 
 // El Select de Radix no se abre en jsdom.
 vi.mock("@/components/ui/select", () => ({
-  Select: ({ value, children }: { value: string; children: React.ReactNode }) => <select value={value} onChange={() => {}}>{children}</select>,
+  Select: ({ value, onValueChange, children }: { value: string; onValueChange: (v: string) => void; children: React.ReactNode }) => (
+    <select value={value} onChange={(e) => onValueChange(e.target.value)}>{children}</select>
+  ),
   SelectTrigger: () => null,
   SelectValue: () => null,
   SelectContent: ({ children }: { children: React.ReactNode }) => children,
@@ -41,4 +47,17 @@ it("no muestra a los jugadores ni ofrece ese rol", async () => {
 it("si solo hay jugadores, la lista está vacía", async () => {
   open("player");
   expect(await screen.findByText("Todavía no hay usuarios registrados.")).toBeInTheDocument();
+});
+
+it("si el servidor no permite el cambio de rol, dice por qué y conserva el rol", async () => {
+  const message = "el club debe tener al menos un administrador activo";
+  const response = { status: 422, data: { error: { message, details: {} } } } as AxiosResponse;
+  vi.mocked(api.patch).mockRejectedValue(new AxiosError("422", undefined, undefined, undefined, response));
+  open("admin");
+  const select = await screen.findByDisplayValue("Admin");
+  fireEvent.change(select, { target: { value: "coach" } });
+  await waitFor(() => expect(toast).toHaveBeenCalledWith({
+    title: "No se pudo actualizar el rol", description: "El club debe tener al menos un administrador activo", variant: "destructive",
+  }));
+  expect(select).toHaveValue("admin");
 });
