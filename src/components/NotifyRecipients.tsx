@@ -6,6 +6,8 @@ export interface NotifyRecipient {
   id: string;
   player: string;
   guardian: string;
+  /** A dónde llega el WhatsApp; `null` si no es un celular colombiano */
+  phone: string | null;
   /** Mensualidades vencidas sin pagar */
   overdue: number;
   /** Días desde que venció la más antigua; 0 si no debe */
@@ -19,8 +21,14 @@ const DAY = 86_400_000;
 const money = (n: number) => `$${Math.round(n).toLocaleString("es-CO")}`;
 const days = (n: number) => `${n} ${n === 1 ? "día" : "días"}`;
 
+/** Misma regla que `normalize_co_mobile` del backend, con espacios para leerlo */
+const formatMobile = (raw: string) => {
+  const match = raw.replace(/[\s\-().+]/g, "").match(/^(?:57)?(3\d{2})(\d{3})(\d{4})$/);
+  return match && `+57 ${match[1]} ${match[2]} ${match[3]}`;
+};
+
 export const toRecipient = (
-  player: { id: string; full_name: string; guardian_name: string },
+  player: { id: string; full_name: string; guardian_name: string; guardian_phone: string },
   { schedule, debt }: { schedule: ScheduleItem[]; debt: number },
 ): NotifyRecipient => {
   const now = new Date();
@@ -32,6 +40,7 @@ export const toRecipient = (
   const until = (date: Date) => Math.round((date.getTime() - today) / DAY);
   return {
     id: player.id, player: player.full_name, guardian: player.guardian_name, debt,
+    phone: formatMobile(player.guardian_phone ?? ""),
     overdue: overdue.length,
     daysLate: overdue.length ? -until(overdue[0].dueDate) : 0,
     dueIn: next ? until(next.dueDate) : null,
@@ -89,6 +98,9 @@ export function NotifyRecipients({ recipients, selected, disabled, onChange }: P
               <span className="flex-1 min-w-0">
                 <span className="block text-sm font-medium leading-tight">{r.guardian || "Acudiente sin nombre"}</span>
                 <span className="block text-xs text-muted-foreground">Acudiente de {r.player}</span>
+                <span className={`block text-xs ${r.phone ? "" : "text-[hsl(var(--kpi-amber))]"}`}>
+                  {r.phone ?? "Sin celular válido: no le llegará el WhatsApp"}
+                </span>
                 <span className={`block text-xs ${r.overdue ? "text-destructive" : "text-muted-foreground"}`}>{describe(r)}</span>
               </span>
               {r.debt > 0 && <span className="text-sm font-semibold whitespace-nowrap">{money(r.debt)}</span>}

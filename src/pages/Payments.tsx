@@ -736,7 +736,7 @@ export default function Payments() {
 
   /** A quiénes escribiría WhatsApp: el backend omite a quien no tiene mensualidades vencidas */
   const whatsappCount = notifyTarget?.recipients.filter((r) =>
-    notifyTarget.ids.includes(r.id) && r.overdue > 0).length ?? 0;
+    notifyTarget.ids.includes(r.id) && r.overdue > 0 && r.phone).length ?? 0;
 
   const notifyByEmail = async (ids: string[]) => {
     try {

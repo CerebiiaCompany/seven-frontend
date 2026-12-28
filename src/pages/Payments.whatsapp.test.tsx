@@ -28,7 +28,7 @@ const iso = (days: number) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 const player = (id: string, first: string) => ({
-  id, full_name: `Deportista ${id}`, document_id: id, guardian_name: "", guardian_phone: "", category: null,
+  id, full_name: `Deportista ${id}`, document_id: id, guardian_name: "Marta", guardian_phone: "300 123 4567", category: null,
   status: "confirmed", created_at: "2026-01-01T12:00:00Z",
   billing: { first_payment_date: first, enrollment_fee: 0, monthly_fee: 100000, awaiting_first_payment: false, next_enrollment: null },
   payment_standing: { paz_y_salvo: true, payment_state: "al_dia", reason: "", overdue_periods: [] },
@@ -136,6 +136,22 @@ it("muestra cuánto y hace cuánto debe cada acudiente, y deja elegir a quién a
     expect(dialog.getByText("1 mensaje(s) · hasta $55")).toBeInTheDocument();
     await send(dialog);
     expect(api.post).toHaveBeenCalledExactlyOnceWith("/whatsapp/reminders/", { player_ids: ["a"] });
+  } finally {
+    players.pop();
+  }
+});
+
+it("muestra a qué número llega y avisa si no sirve para WhatsApp", async () => {
+  players.push({ ...player("d", iso(-10)), guardian_phone: "602 555 1234" });
+  try {
+    const dialog = await openDialog();
+    const [invalid, valid] = dialog.getAllByRole("listitem");
+    expect(invalid).toHaveTextContent("Sin celular válido");
+    expect(valid).toHaveTextContent("Marta");
+    expect(valid).toHaveTextContent("+57 300 123 4567");
+    check(dialog, "WhatsApp");
+    // Los dos están en mora, pero solo a uno se le puede escribir
+    expect(dialog.getByText("1 mensaje(s) · hasta $55")).toBeInTheDocument();
   } finally {
     players.pop();
   }
