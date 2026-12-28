@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "@/hooks/use-toast";
 import api from "@/lib/api";
@@ -60,7 +60,8 @@ beforeEach(() => {
   vi.mocked(api.get).mockImplementation(async (url, config) => {
     if (url === "/categories/") return { data: categories };
     if (url === "/players/categories/") return { data: ["Sub-15", "Sub-17"] };
-    if (url === "/players/jugador-2/") return { data: rows[1] };
+    const detail = rows.find((r) => url === `/players/${r.slug}/`);
+    if (detail) return { data: detail };
     if (url !== "/players/") return { data: { results: [], next: null } };
     const { category } = config!.params as { category?: string };
     return { data: { results: rows.filter((r) => !category || r.category.name === category), next: null } };
@@ -131,6 +132,9 @@ describe("Deportistas", () => {
 
 it("la ficha muestra el aviso y se actualiza al cambiar", async () => {
   openPage(<PlayerProfile />, "/players/jugador-2");
+  expect(await screen.findByText("Fuera del rango de edad de su categoría")).toBeInTheDocument();
+  expect(within(notice()!).getByText("17 años · Sub-15 A (14 a 15 años)")).toBeInTheDocument();
+  expect(within(notice()!).queryByText("Jugador 2")).not.toBeInTheDocument();
   await changeTo17B();
   expect(screen.getByText("Sub-17 B — Defensa")).toBeInTheDocument();
 });
@@ -146,6 +150,87 @@ describe("Pagos", () => {
     openPage(<Payments />, "/payments");
     await screen.findAllByText("Jugador 2");
     expect(notice()).not.toBeInTheDocument();
+  });
+});
+
+describe("Cerrar el aviso", () => {
+  const close = async () => fireEvent.click(await screen.findByRole("button", { name: "Cerrar aviso" }));
+  const openApp = (url: string) => render(
+    <MemoryRouter initialEntries={[url]}>
+      <Link to="/otra">Salir</Link><Link to="/players">Entrar</Link><Link to="/players/jugador-1">Ficha 1</Link>
+      <Routes>
+        <Route path="/players" element={<Players />} />
+        <Route path="/players/:id" element={<PlayerProfile />} />
+        <Route path="/otra" element={null} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  it("no vuelve al filtrar, pero sí al entrar de nuevo", async () => {
+    openApp("/players");
+    await close();
+    expect(notice()).not.toBeInTheDocument();
+    expect(screen.getByText("Fuera de rango: 14 a 15 años")).toBeInTheDocument(); // la fila lo sigue indicando
+    fireEvent.click(screen.getByRole("button", { name: "Filtrar Sub-15" }));
+    await waitFor(() => expect(vi.mocked(api.get).mock.lastCall![1]?.params).toMatchObject({ category: "Sub-15" }));
+    await screen.findByText("Jugador 2");
+    expect(notice()).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Salir"));
+    fireEvent.click(screen.getByText("Entrar"));
+    expect(await screen.findByRole("region", { name: "Edad fuera de rango" })).toBeInTheDocument();
+  });
+
+  it("sale de nuevo en la ficha de otro deportista", async () => {
+    rows = [row(1, alert), row(2, alert)];
+    // Con ambos en caché, la ficha no se desmonta al pasar de uno a otro.
+    localStorage.setItem("sf_players", JSON.stringify(rows.map((r) => ({ id: r.id, slug: r.slug, name: r.full_name }))));
+    openApp("/players/jugador-2");
+    await close();
+    expect(notice()).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Ficha 1"));
+    expect(await screen.findByRole("button", { name: "Cambiar de categoría a Jugador 1" })).toBeInTheDocument();
+  });
+
+  it("en el móvil empieza plegado, y filtrar o cambiar a alguien no lo pliega ni despliega", async () => {
+    rows = [row(1, alert), row(2, alert)];
+    openApp("/players");
+    // jsdom no aplica el CSS: plegada, la lista solo se ve desde `sm`.
+    const toggle = async () => within(await screen.findByRole("region", { name: "Edad fuera de rango" })).findByRole("button", { name: /fuera del rango/ });
+    const list = () => within(notice()!).getByRole("list");
+    expect(await toggle()).toHaveAttribute("aria-expanded", "false");
+    expect(await toggle()).toHaveAttribute("aria-controls", list().id);
+    expect(await toggle()).toHaveTextContent("2 fuera de rango");
+    expect(list()).toHaveClass("hidden", "sm:block");
+
+    fireEvent.click(await toggle());
+    expect(list()).not.toHaveClass("hidden");
+    fireEvent.click(await toggle());
+    expect(list()).toHaveClass("hidden");
+    fireEvent.click(await toggle());
+
+    fireEvent.click(screen.getByRole("button", { name: "Filtrar Sub-15" }));
+    await waitFor(() => expect(vi.mocked(api.get).mock.lastCall![1]?.params).toMatchObject({ category: "Sub-15" }));
+    await screen.findByText("Fuera de rango: 14 a 15 años", { selector: "tr:first-child *" });
+    expect(list()).not.toHaveClass("hidden");
+
+    const { group, save } = await openDialog();
+    fireEvent.change(group, { target: { value: "g17b" } });
+    fireEvent.click(save);
+    await waitFor(() => expect(within(notice()!).getAllByRole("listitem")).toHaveLength(1));
+    expect(list()).not.toHaveClass("hidden");
+
+    fireEvent.click(screen.getByText("Salir"));
+    fireEvent.click(screen.getByText("Entrar"));
+    expect(await toggle()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("cancelar el diálogo no lo cierra", async () => {
+    openApp("/players");
+    const { dialog } = await openDialog();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancelar" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(notice()).toBeInTheDocument();
   });
 });
 
@@ -198,13 +283,6 @@ describe("Diálogo", () => {
     render(<CategoryAgeNotice players={people(2)} onChanged={vi.fn()} />);
     await openDialog();
     expect(screen.queryAllByText(/dejará de estarlo/)).toHaveLength(count);
-  });
-
-  it("muestra tres y despliega el resto", () => {
-    render(<CategoryAgeNotice players={people(5)} onChanged={vi.fn()} />);
-    expect(screen.getAllByRole("listitem")).toHaveLength(3);
-    fireEvent.click(screen.getByRole("button", { name: "Ver los 5" }));
-    expect(screen.getAllByRole("listitem")).toHaveLength(5);
   });
 
   it("dice la edad en singular", () => {

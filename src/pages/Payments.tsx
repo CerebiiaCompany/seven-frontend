@@ -839,6 +839,14 @@ export default function Payments() {
 
   return (
     <DashboardLayout>
+      {/* Solo para quien no entra a Deportistas (auxiliar): allí está el mismo aviso. Sale debajo de los botones de la cabecera. */}
+      {!canAccessPath(user, "/players") && (
+        <CategoryAgeNotice
+          className="sm:top-36 lg:top-24"
+          players={players.flatMap((p) => outOfRange(p) ?? [])}
+          onChanged={() => { reload(); }}
+        />
+      )}
       <div className="p-4 sm:p-6 lg:p-8 space-y-5">
 
         {/* Cabecera */}
@@ -894,11 +902,6 @@ export default function Payments() {
                 </Card>
               ))}
             </div>
-
-            {/* Solo para quien no entra a Deportistas (auxiliar): allí está el mismo aviso */}
-            {!canAccessPath(user, "/players") && (
-              <CategoryAgeNotice players={players.flatMap((p) => outOfRange(p) ?? [])} onChanged={() => { reload(); }} />
-            )}
 
             {/* Deuda: lo vencido y los cobros enviados sin pagar */}
             {debtorCount > 0 && (

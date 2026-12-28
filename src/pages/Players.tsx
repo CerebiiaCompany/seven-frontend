@@ -347,14 +347,9 @@ const Players = () => {
 
   return (
     <DashboardLayout>
+      <CategoryAgeNotice players={players.flatMap((p) => p.ageAlert ?? [])} onChanged={replacePlayer} />
       <div className="p-4 sm:p-6 lg:p-8 max-w-[1400px]">
         <motion.h1 initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} className="text-2xl font-display font-bold text-foreground mb-6">Deportistas</motion.h1>
-
-        <CategoryAgeNotice
-          className="mb-6"
-          players={players.flatMap((p) => p.ageAlert ?? [])}
-          onChanged={replacePlayer}
-        />
 
         {/* Filters */}
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.1 }} className="flex flex-col sm:flex-row gap-3 mb-6">
