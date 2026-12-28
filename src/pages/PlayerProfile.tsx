@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { ArrowLeft, Calendar, MapPin, Award, ClipboardCheck, Ruler, Weight, Shirt } from "lucide-react";
-import { loadPlayers, fetchPlayer, playerFromDetail, playerProfilePath, type Player } from "./Players";
+import { fetchPlayer, playerFromDetail, playerProfilePath, type Player } from "./Players";
 import { motion } from "framer-motion";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
@@ -20,6 +20,7 @@ import { PlayerPerformanceCharts } from "@/components/player/PlayerPerformanceCh
 import { PlayerVideos } from "@/components/player/PlayerVideos";
 import { confirmNavigation } from "@/lib/navigation-guard";
 import api from "@/lib/api";
+import { findCachedPlayer, forgetPlayer, playerCacheWriter } from "@/lib/playerCache";
 
 // Resumen real de asistencia (`/training-sessions/player-attendance/{id}/`).
 type AttendanceSummary = {
@@ -39,9 +40,6 @@ const STATUS_BADGE: Record<string, { label: string; variant: "default" | "second
   rejected: { label: "Rechazado", variant: "destructive" },
 };
 
-const findCachedPlayer = (idOrSlug: string | undefined) =>
-  loadPlayers().find((p) => p.slug === idOrSlug || String(p.id) === String(idOrSlug)) ?? null;
-
 const PlayerProfile = () => {
   // `id` es el segmento de la ruta: el slug o un UUID de un enlace antiguo.
   const { id } = useParams();
@@ -53,9 +51,10 @@ const PlayerProfile = () => {
   // Administrador y entrenador: resultados NO psicológicos, observaciones, trazabilidad y videos.
   const canSeeSportsData = allowedMethodologiesFor(user?.role).some((m) => m !== PSYCHOLOGICAL_CATEGORY);
   const canonicalizedSlug = useRef<string | null>(null);
-  // Se muestra de inmediato lo que haya en caché (si se llegó desde el
+  // Se muestra de inmediato lo que haya en la memoria de esta sesión (si se llegó desde el
   // listado) y se reemplaza en cuanto responde el backend, para que un
   // refresh o un link directo a /players/:slug también traiga al jugador real.
+  const [remember] = useState(playerCacheWriter);
   const [real, setReal] = useState<Player | null>(() => findCachedPlayer(id));
   const [loading, setLoading] = useState(true);
   const [denied, setDenied] = useState(false);
@@ -87,6 +86,7 @@ const PlayerProfile = () => {
       })
       .catch((error) => {
         if (!cancelled && isAxiosError(error) && (error.response?.status === 403 || error.response?.status === 404)) {
+          forgetPlayer(id);
           setDenied(true);
         }
       })
@@ -215,7 +215,7 @@ const PlayerProfile = () => {
         key={real.id}
         single
         players={real.ageAlert ? [real.ageAlert] : []}
-        onChanged={(data) => setReal(playerFromDetail(data))}
+        onChanged={(data) => setReal(playerFromDetail(data, remember))}
       />
       <div className="p-4 sm:p-6 lg:p-8 max-w-[1400px] min-w-0">
         {/* Back */}

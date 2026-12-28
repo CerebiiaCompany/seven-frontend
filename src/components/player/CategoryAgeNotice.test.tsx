@@ -4,9 +4,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "@/hooks/use-toast";
 import api from "@/lib/api";
 import { outOfRange, outOfRangeDetail, type OutOfRangePlayer } from "@/lib/categoryAge";
+import { clearPlayerData, playerCacheWriter } from "@/lib/playerCache";
 import Payments from "@/pages/Payments";
 import PlayerProfile from "@/pages/PlayerProfile";
-import Players from "@/pages/Players";
+import Players, { type Player } from "@/pages/Players";
 import { CategoryAgeNotice } from "./CategoryAgeNotice";
 
 vi.mock("@/lib/api", () => ({ default: { get: vi.fn(), patch: vi.fn(), put: vi.fn() } }));
@@ -55,6 +56,7 @@ const moved = (n: number) => ({ ...row(n), category: { id: "c17", name: "Sub-17"
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
+  clearPlayerData();
   auth.role = "admin";
   rows = [row(1), row(2, alert)];
   vi.mocked(api.get).mockImplementation(async (url, config) => {
@@ -124,10 +126,10 @@ describe("Deportistas", () => {
     expect(within(screen.getByRole("table")).getByText("Jugador 1")).toBeInTheDocument();
   });
 
-  it("no guarda el aviso en el navegador", async () => {
+  it("no guarda a los deportistas en el navegador", async () => {
     openPage(<Players />);
     await screen.findByText(/fuera del rango de edad/);
-    expect(localStorage.getItem("sf_players")).not.toContain("ageAlert");
+    expect(JSON.stringify({ ...localStorage })).not.toContain("Jugador");
   });
 });
 
@@ -185,7 +187,7 @@ describe("Cerrar el aviso", () => {
   it("sale de nuevo en la ficha de otro deportista", async () => {
     rows = [row(1, alert), row(2, alert)];
     // Con ambos en caché, la ficha no se desmonta al pasar de uno a otro.
-    localStorage.setItem("sf_players", JSON.stringify(rows.map((r) => ({ id: r.id, slug: r.slug, name: r.full_name }))));
+    playerCacheWriter()(rows.map((r) => ({ id: r.id, slug: r.slug, name: r.full_name }) as Player));
     openApp("/players/jugador-2");
     await close();
     expect(notice()).not.toBeInTheDocument();
