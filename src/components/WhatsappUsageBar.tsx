@@ -6,8 +6,14 @@ import type { WhatsappSummary } from "@/lib/whatsapp";
 const money = (n: number) => `$${n.toLocaleString("es-CO")}`;
 const messages = (n: number) => `${n.toLocaleString("es-CO")} ${n === 1 ? "mensaje" : "mensajes"}`;
 
-/** Consumo de mensajería por pagar a Cerebiia y en qué van los mensajes. */
-export function WhatsappUsageBar({ summary, onAudit }: { summary: WhatsappSummary; onAudit: () => void }) {
+interface Props {
+  summary: WhatsappSummary;
+  onAudit: () => void;
+  onSettlements: () => void;
+}
+
+/** Lo que se debe a Cerebiia por mensajería, el consumo y en qué van los mensajes. */
+export function WhatsappUsageBar({ summary, onAudit, onSettlements }: Props) {
   const groups = [
     { label: "Enviados", count: summary.sent, color: "hsl(var(--kpi-green))" },
     { label: "En proceso", count: summary.in_progress, color: "hsl(var(--kpi-amber))" },
@@ -20,15 +26,19 @@ export function WhatsappUsageBar({ summary, onAudit }: { summary: WhatsappSummar
         <div className="flex items-center gap-3">
           <MessageCircle className="w-5 h-5 flex-shrink-0 text-[hsl(var(--kpi-green))]" />
           <div>
-            <p className="text-xs text-muted-foreground">Consumo de WhatsApp con Cerebiia</p>
-            <p className="text-lg font-bold leading-tight">{money(summary.total_cost)}</p>
+            <p className="text-xs text-muted-foreground">{summary.balance < 0 ? "WhatsApp: saldo a favor con Cerebiia" : "WhatsApp: por pagar a Cerebiia"}</p>
+            <p className="text-lg font-bold leading-tight">{money(Math.abs(summary.balance))}</p>
           </div>
         </div>
         <p className="text-xs text-muted-foreground">
-          {messages(summary.total_messages)} · {money(summary.unit_cost)} c/u
+          Consumo total: <b className="text-foreground">{money(summary.total_cost)}</b> ({messages(summary.total_messages)}, {money(summary.unit_cost)} c/u)
+          {" · "}Pagado: <b className="text-foreground">{money(summary.paid_cost)}</b>
           <span className="block">Este mes: <b className="text-foreground">{money(summary.month_cost)}</b> ({messages(summary.month_messages)})</span>
         </p>
-        <Button variant="ghost" size="sm" className="ml-auto" onClick={onAudit}>Ver mensajes</Button>
+        <div className="ml-auto flex">
+          <Button variant="ghost" size="sm" onClick={onSettlements}>Pagos a Cerebiia</Button>
+          <Button variant="ghost" size="sm" onClick={onAudit}>Ver mensajes</Button>
+        </div>
       </div>
       <div className="flex h-2 gap-0.5 overflow-hidden rounded-full bg-muted" aria-hidden>
         {groups.filter((g) => g.count > 0).map((g) => (

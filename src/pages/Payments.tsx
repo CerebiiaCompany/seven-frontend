@@ -28,6 +28,7 @@ import { outOfRange, type CategoryAgeAlert } from "@/lib/categoryAge";
 import { CategoryAgeNotice } from "@/components/player/CategoryAgeNotice";
 import { PlayerBillingDialog } from "@/components/PlayerBillingDialog";
 import { WhatsappRemindersPanel } from "@/components/WhatsappRemindersPanel";
+import { WhatsappSettlementsDialog } from "@/components/WhatsappSettlementsDialog";
 import { WhatsappUsageBar } from "@/components/WhatsappUsageBar";
 import { describeResult, fetchWhatsappSummary, sendReminders, type WhatsappSummary } from "@/lib/whatsapp";
 import { useAuth } from "@/contexts/AuthContext";
@@ -301,6 +302,7 @@ export default function Payments() {
   const [notifyMessage, setNotifyMessage] = useState("");
   const [channels, setChannels] = useState({ email: true, whatsapp: false });
   const [whatsapp, setWhatsapp] = useState<WhatsappSummary | null>(null);
+  const [settlementsOpen, setSettlementsOpen] = useState(false);
   const [notifyLoading, setNotifyLoading] = useState(false);
 
   const [manualTarget, setManualTarget] = useState<ManualTarget | null>(null);
@@ -1002,7 +1004,13 @@ export default function Payments() {
               </Card>
             )}
 
-            {whatsapp && <WhatsappUsageBar summary={whatsapp} onAudit={() => openDebtTab("whatsapp")} />}
+            {whatsapp && (
+              <WhatsappUsageBar
+                summary={whatsapp}
+                onAudit={() => openDebtTab("whatsapp")}
+                onSettlements={() => setSettlementsOpen(true)}
+              />
+            )}
 
             <Tabs ref={tabsRef} value={tab} onValueChange={setTab} className="space-y-4 scroll-mt-4">
               <TabsList className="w-full sm:w-auto overflow-x-auto justify-start">
@@ -1676,6 +1684,13 @@ export default function Payments() {
           })()}
         </DialogContent>
       </Dialog>
+
+      {settlementsOpen && whatsapp && (
+        <WhatsappSettlementsDialog
+          balance={whatsapp.balance} canEdit={isAdmin}
+          onClose={() => setSettlementsOpen(false)} onChange={loadWhatsapp}
+        />
+      )}
 
       {/* ── DIÁLOGO: notificación ── */}
       <Dialog open={!!notifyTarget} onOpenChange={(open) => !open && !notifyLoading && setNotifyTarget(null)}>

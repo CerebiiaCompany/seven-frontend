@@ -1,4 +1,5 @@
 import api from "@/lib/api";
+import { fetchAllPages } from "@/lib/pagination";
 
 /** Recordatorios de mensualidad por WhatsApp (`/whatsapp/reminders/`, admin y aux_admin). */
 
@@ -12,6 +13,10 @@ export interface WhatsappSummary {
   template: string;
   total_messages: number;
   total_cost: number;
+  /** Pagado a Cerebiia, sin los pagos anulados */
+  paid_cost: number;
+  /** Consumo menos pagos; negativo si quedó saldo a favor */
+  balance: number;
   month_messages: number;
   month_cost: number;
   in_progress: number;
@@ -39,6 +44,17 @@ export interface WhatsappReminder {
   requested_by_name: string;
 }
 
+/** Pago del club a Cerebiia por la mensajería */
+export interface WhatsappSettlement {
+  id: string;
+  amount: number;
+  paid_on: string;
+  reference: string;
+  recorded_by_name: string;
+  voided_at: string | null;
+  voided_by_name: string;
+}
+
 export interface ReminderResult {
   total: number;
   queued: number;
@@ -59,6 +75,14 @@ export const sendReminders = async (playerIds: string[]) =>
 
 /** Pide al servidor consultar en YCloud el estado de los que siguen en proceso */
 export const syncReminders = async () => { await api.post(`${URL}sync/`); };
+
+const SETTLEMENTS_URL = "/whatsapp/settlements/";
+
+export const fetchSettlements = () => fetchAllPages<WhatsappSettlement>(SETTLEMENTS_URL);
+export const createSettlement = async (input: Pick<WhatsappSettlement, "amount" | "paid_on" | "reference">) => {
+  await api.post(SETTLEMENTS_URL, input);
+};
+export const voidSettlement = async (id: string) => { await api.post(`${SETTLEMENTS_URL}${id}/void/`); };
 
 export const describeResult = (r: ReminderResult) => [
   `${r.queued} WhatsApp en proceso de envío`,

@@ -8,7 +8,8 @@ import Payments from "./Payments";
 vi.mock("@/components/DashboardLayout", () => ({
   DashboardLayout: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
-vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { role: "aux_admin" } }) }));
+const auth = vi.hoisted(() => ({ role: "aux_admin" }));
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: auth }) }));
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }) }));
 vi.mock("@/lib/excelReport", () => ({ downloadExcelReport: vi.fn() }));
 vi.mock("@/components/ui/select", () => ({
@@ -36,7 +37,7 @@ const player = (id: string, first: string) => ({
 const players = [player("a", iso(-3)), player("b", iso(2)), player("c", iso(20))];
 const summary = {
   configured: true, unit_cost: 55, template: "Hola {{1}}, {{2}} debe {{3}}.",
-  total_messages: 30, total_cost: 1650, month_messages: 2, month_cost: 110, in_progress: 1, sent: 29, error: 4,
+  total_messages: 30, total_cost: 1650, paid_cost: 1000, balance: 650, month_messages: 2, month_cost: 110, in_progress: 1, sent: 29, error: 4,
 };
 const reminder = (id: string, extra: object) => ({
   id, created_at: "2026-12-01T15:00:00Z", player_name: `Jugador ${id}`, guardian_name: "Marta", phone: "+573001234567",
@@ -49,13 +50,20 @@ const rows = [
   reminder("3", { group: "in_progress", status_display: "en cola", cost: 0 }),
 ];
 
+const settlement = (id: string, extra: object) => ({
+  id, amount: 500, paid_on: "2026-12-01", reference: "TRF-9", recorded_by_name: "Ana", voided_at: null, voided_by_name: "", ...extra,
+});
+let settlements: object[];
 let current: object;
 beforeEach(() => {
   vi.clearAllMocks();
+  auth.role = "aux_admin";
   current = summary;
+  settlements = [settlement("s1", {}), settlement("s2", { amount: 70, reference: "", voided_at: "2026-12-02T10:00:00Z" })];
   vi.mocked(api.get).mockImplementation(async (url) => {
     if (url === "/whatsapp/reminders/summary/") return { data: current };
     if (url === "/whatsapp/reminders/") return { data: { count: rows.length, results: rows } };
+    if (url === "/whatsapp/settlements/") return { data: { results: settlements, next: null } };
     return { data: { results: url === "/players/" ? players : [], next: null } };
   });
 });
@@ -73,11 +81,11 @@ const send = (dialog: ReturnType<typeof within>) => act(async () => { fireEvent.
 const posts = () => vi.mocked(api.post).mock.calls.map(([url]) => url);
 const listCalls = () => vi.mocked(api.get).mock.calls.filter(([url]) => url === "/whatsapp/reminders/").map(([, c]) => c?.params);
 
-it("muestra en pesos el consumo total, el del mes y los estados", async () => {
+it("muestra en pesos lo que se debe, el consumo, lo pagado y los estados", async () => {
   render(<Payments />, { wrapper: MemoryRouter });
   const bar = await usage();
-  expect(bar).toHaveTextContent(/\$1[.,]?650/);
-  expect(bar).toHaveTextContent("30 mensajes · $55 c/u");
+  expect(bar).toHaveTextContent("por pagar a Cerebiia$650");
+  expect(bar).toHaveTextContent(/Consumo total: \$1[.,]?650 \(30 mensajes, \$55 c\/u\) · Pagado: \$1[.,]?000/);
   expect(bar).toHaveTextContent("Este mes: $110 (2 mensajes)");
   expect(bar).toHaveTextContent("Enviados: 29");
   expect(bar).toHaveTextContent("En proceso: 1");
@@ -151,4 +159,54 @@ it("la auditoría dice a qué número, en qué quedó y cuánto costó, y filtra
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Actualizar estados" })); });
   expect(posts()).toEqual(["/whatsapp/reminders/sync/"]);
   expect(listCalls().length).toBeGreaterThan(before);
+});
+
+const openSettlements = async () => {
+  render(<Payments />, { wrapper: MemoryRouter });
+  await usage();
+  fireEvent.click(screen.getByRole("button", { name: "Pagos a Cerebiia" }));
+  const dialog = within(screen.getByRole("dialog"));
+  await dialog.findByText("$500");
+  return dialog;
+};
+
+it("el admin registra un pago a Cerebiia y baja el saldo", async () => {
+  auth.role = "admin";
+  vi.mocked(api.post).mockResolvedValue({ data: {} });
+  const dialog = await openSettlements();
+  const amount = dialog.getByLabelText("Monto (COP)");
+  expect(amount).toHaveValue(650);
+  fireEvent.change(amount, { target: { value: "600" } });
+  fireEvent.change(dialog.getByLabelText("Referencia (opcional)"), { target: { value: " TRF-10 " } });
+  current = { ...summary, paid_cost: 1600, balance: 50 };
+  await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Guardar pago" })); });
+  expect(api.post).toHaveBeenCalledExactlyOnceWith("/whatsapp/settlements/", { amount: 600, paid_on: iso(0), reference: "TRF-10" });
+  expect(await dialog.findByText("Saldo por pagar: $50")).toBeInTheDocument();
+});
+
+it("el admin anula un pago tras confirmar; los anulados no se vuelven a anular", async () => {
+  auth.role = "admin";
+  vi.mocked(api.post).mockResolvedValue({ data: {} });
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const dialog = await openSettlements();
+  expect(dialog.getByText("Anulado")).toBeInTheDocument();
+  const button = dialog.getByRole("button", { name: "Anular" });
+  fireEvent.click(button);
+  expect(api.post).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(button); });
+  expect(posts()).toEqual(["/whatsapp/settlements/s1/void/"]);
+  confirm.mockRestore();
+});
+
+it("el auxiliar solo ve el historial de pagos a Cerebiia", async () => {
+  const dialog = await openSettlements();
+  expect(dialog.getByText("Ref. TRF-9")).toBeInTheDocument();
+  expect(dialog.queryByRole("button", { name: "Guardar pago" })).not.toBeInTheDocument();
+  expect(dialog.queryByRole("button", { name: "Anular" })).not.toBeInTheDocument();
+});
+
+it("muestra el saldo a favor si se pagó de más", async () => {
+  current = { ...summary, paid_cost: 1705, balance: -55 };
+  render(<Payments />, { wrapper: MemoryRouter });
+  expect(await usage()).toHaveTextContent("saldo a favor con Cerebiia$55");
 });
