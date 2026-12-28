@@ -29,6 +29,17 @@ export const formatMobile = (raw: string) => {
   return match && `+57 ${match[1]} ${match[2]} ${match[3]}`;
 };
 
+export interface RecentNotice {
+  sentAt: string;
+  availableAt: string;
+}
+
+const atTime = (iso: string) => {
+  const date = new Date(iso);
+  const time = date.toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit", hour12: true });
+  return `${date.getHours() % 12 === 1 ? "la" : "las"} ${time}`;
+};
+
 export const toRecipient = (
   player: { id: string; full_name: string; guardian_name: string; guardian_phone: string },
   { schedule, debt }: { schedule: ScheduleItem[]; debt: number },
@@ -59,6 +70,8 @@ interface Props {
   /** De mayor a menor atraso */
   recipients: NotifyRecipient[];
   selected: string[];
+  /** Aviso reciente por el que aún no se le puede escribir otra vez */
+  recentOf: (r: NotifyRecipient) => RecentNotice | undefined;
   disabled: boolean;
   onChange: (ids: string[]) => void;
   /** Sin esto no se puede corregir el celular; devuelve si se guardó */
@@ -66,7 +79,7 @@ interface Props {
 }
 
 /** A quién avisar: cuánto debe cada acudiente y desde hace cuánto. */
-export function NotifyRecipients({ recipients, selected, disabled, onChange, onPhoneChange }: Props) {
+export function NotifyRecipients({ recipients, selected, recentOf, disabled, onChange, onPhoneChange }: Props) {
   const [editing, setEditing] = useState<{ id: string; phone: string; saving: boolean } | null>(null);
   const chosen = new Set(selected);
 
@@ -101,47 +114,55 @@ export function NotifyRecipients({ recipients, selected, disabled, onChange, onP
         </div>
       )}
       <ul className="max-h-60 overflow-y-auto rounded-lg border divide-y">
-        {recipients.map((r) => (
-          <li key={r.id} className="hover:bg-muted/50">
-            <div className="flex items-center pr-3">
-              <label className="flex flex-1 min-w-0 items-center gap-3 px-3 py-2 cursor-pointer">
-                <input
-                  type="checkbox" className="h-4 w-4 flex-shrink-0 accent-primary" checked={chosen.has(r.id)}
-                  onChange={() => onChange(chosen.has(r.id) ? selected.filter((id) => id !== r.id) : [...selected, r.id])}
-                />
-                <span className="flex-1 min-w-0">
-                  <span className="block text-sm font-medium leading-tight">{r.guardian || "Acudiente sin nombre"}</span>
-                  <span className="block text-xs text-muted-foreground">Acudiente de {r.player}</span>
-                  <span className={`block text-xs ${r.phone ? "" : "text-[hsl(var(--kpi-amber))]"}`}>
-                    {r.phone ?? "Sin celular válido: no le llegará el WhatsApp"}
+        {recipients.map((r) => {
+          const recent = recentOf(r);
+          return (
+            <li key={r.id} className="hover:bg-muted/50">
+              <div className="flex items-center pr-3">
+                <label className="flex flex-1 min-w-0 items-center gap-3 px-3 py-2 cursor-pointer">
+                  <input
+                    type="checkbox" className="h-4 w-4 flex-shrink-0 accent-primary" checked={chosen.has(r.id)}
+                    onChange={() => onChange(chosen.has(r.id) ? selected.filter((id) => id !== r.id) : [...selected, r.id])}
+                  />
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-sm font-medium leading-tight">{r.guardian || "Acudiente sin nombre"}</span>
+                    <span className="block text-xs text-muted-foreground">Acudiente de {r.player}</span>
+                    <span className={`block text-xs ${r.phone ? "" : "text-[hsl(var(--kpi-amber))]"}`}>
+                      {r.phone ?? "Sin celular válido: no le llegará el WhatsApp"}
+                    </span>
+                    <span className={`block text-xs ${r.overdue ? "text-destructive" : "text-muted-foreground"}`}>{describe(r)}</span>
+                    {recent && (
+                      <span className="block text-xs text-[hsl(var(--kpi-amber))]">
+                        Ya se le avisó a {atTime(recent.sentAt)}. Podrás enviarle otro desde {atTime(recent.availableAt)}
+                      </span>
+                    )}
                   </span>
-                  <span className={`block text-xs ${r.overdue ? "text-destructive" : "text-muted-foreground"}`}>{describe(r)}</span>
-                </span>
-                {r.debt > 0 && <span className="text-sm font-semibold whitespace-nowrap">{money(r.debt)}</span>}
-              </label>
-              {onPhoneChange && editing?.id !== r.id && (
-                <Button
-                  type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
-                  aria-label={`Corregir celular del acudiente de ${r.player}`}
-                  onClick={() => setEditing({ id: r.id, phone: r.phone?.replace("+57 ", "") ?? "", saving: false })}
-                >
-                  Corregir
-                </Button>
+                  {r.debt > 0 && <span className="text-sm font-semibold whitespace-nowrap">{money(r.debt)}</span>}
+                </label>
+                {onPhoneChange && editing?.id !== r.id && (
+                  <Button
+                    type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
+                    aria-label={`Corregir celular del acudiente de ${r.player}`}
+                    onClick={() => setEditing({ id: r.id, phone: r.phone?.replace("+57 ", "") ?? "", saving: false })}
+                  >
+                    Corregir
+                  </Button>
+                )}
+              </div>
+              {editing?.id === r.id && (
+                <form onSubmit={savePhone} className="flex items-center gap-2 px-3 pb-2">
+                  <Input
+                    type="tel" className="h-8" autoFocus required disabled={editing.saving}
+                    aria-label="Celular del acudiente" placeholder="300 123 4567"
+                    value={editing.phone} onChange={(e) => setEditing({ ...editing, phone: e.target.value })}
+                  />
+                  <Button type="submit" size="sm" className="h-8" disabled={editing.saving}>Guardar</Button>
+                  <Button type="button" variant="ghost" size="sm" className="h-8" disabled={editing.saving} onClick={() => setEditing(null)}>Cancelar</Button>
+                </form>
               )}
-            </div>
-            {editing?.id === r.id && (
-              <form onSubmit={savePhone} className="flex items-center gap-2 px-3 pb-2">
-                <Input
-                  type="tel" className="h-8" autoFocus required disabled={editing.saving}
-                  aria-label="Celular del acudiente" placeholder="300 123 4567"
-                  value={editing.phone} onChange={(e) => setEditing({ ...editing, phone: e.target.value })}
-                />
-                <Button type="submit" size="sm" className="h-8" disabled={editing.saving}>Guardar</Button>
-                <Button type="button" variant="ghost" size="sm" className="h-8" disabled={editing.saving} onClick={() => setEditing(null)}>Cancelar</Button>
-              </form>
-            )}
-          </li>
-        ))}
+            </li>
+          );
+        })}
       </ul>
     </fieldset>
   );

@@ -10,7 +10,7 @@ vi.mock("@/components/DashboardLayout", () => ({
 }));
 const auth = vi.hoisted(() => ({ role: "aux_admin" }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: auth }) }));
-vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }) }));
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), info: vi.fn() }) }));
 vi.mock("@/lib/excelReport", () => ({ downloadExcelReport: vi.fn() }));
 vi.mock("@/components/ui/select", () => ({
   Select: ({ value, onValueChange, children }: { value: string; onValueChange: (value: string) => void; children: React.ReactNode }) => (
@@ -189,6 +189,35 @@ it("el admin corrige el celular sin salir de la ventana", async () => {
 it("el auxiliar no puede corregir celulares", async () => {
   const dialog = await openDialog();
   expect(dialog.queryByRole("button", { name: /Corregir/ })).not.toBeInTheDocument();
+});
+
+const recentNotice = (id: string, phone: string, minutesAgo: number) => {
+  const sent = Date.now() - minutesAgo * 60000;
+  return { player_id: id, phone, created_at: new Date(sent).toISOString(), available_at: new Date(sent + 3600000).toISOString() };
+};
+
+it("a quien ya se le avisó hace poco lo explica y no lo cuenta", async () => {
+  current = { ...summary, recent: [recentNotice("a", "+573001234567", 20)] };
+  const dialog = await openDialog();
+  expect(dialog.getAllByRole("listitem")[0]).toHaveTextContent(/Ya se le avisó a las? .+ Podrás enviarle otro desde las? /);
+  expect(dialog.getByRole("status")).toHaveTextContent("A 1 acudiente ya se le avisó hace poco");
+  expect(dialog.getByRole("button", { name: "Enviar" })).toBeDisabled();
+});
+
+it("el aviso viejo o a otro número no bloquea", async () => {
+  current = { ...summary, recent: [recentNotice("a", "+573001234567", 61), recentNotice("a", "+573110000000", 5)] };
+  const dialog = await openDialog();
+  expect(dialog.queryByText(/Ya se le avisó/)).not.toBeInTheDocument();
+  expect(dialog.getByRole("button", { name: "Enviar 1 WhatsApp · $55" })).toBeEnabled();
+});
+
+it("si otra persona avisó justo antes, no lo muestra como error", async () => {
+  vi.mocked(api.post).mockResolvedValue(result({ total: 1, queued: 0, skipped_not_due: 0, skipped_recent: 1 }));
+  await send(await openDialog());
+  expect(toast.info).toHaveBeenCalledWith("No hacía falta enviar otro WhatsApp", {
+    description: "1 sin repetir: ya se le(s) avisó hace poco. No se cobró nada.",
+  });
+  expect(toast.error).not.toHaveBeenCalled();
 });
 
 it("el correo se ve deshabilitado y nunca se envía", async () => {

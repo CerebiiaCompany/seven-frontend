@@ -22,6 +22,8 @@ export interface WhatsappSummary {
   in_progress: number;
   sent: number;
   error: number;
+  /** Avisados hace poco: el servidor no les repite hasta `available_at` */
+  recent?: { player_id: string; phone: string; created_at: string; available_at: string }[];
 }
 
 export interface WhatsappReminder {
@@ -89,8 +91,8 @@ export const createSettlement = async (input: Pick<WhatsappSettlement, "amount" 
 export const voidSettlement = async (id: string) => { await api.post(`${SETTLEMENTS_URL}${id}/void/`); };
 
 export const describeResult = (r: ReminderResult) => [
-  `${r.queued} WhatsApp en proceso de envío`,
+  r.queued ? `${r.queued} WhatsApp en proceso de envío` : "",
   r.failed ? `${r.failed} con error` : "",
   r.skipped_not_due ? `${r.skipped_not_due} sin mensualidades vencidas` : "",
-  r.skipped_recent ? `${r.skipped_recent} ya notificado(s) hace poco` : "",
+  r.skipped_recent ? `${r.skipped_recent} sin repetir: ya se le(s) avisó hace poco` : "",
 ].filter(Boolean).join(" · ");

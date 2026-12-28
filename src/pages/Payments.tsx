@@ -735,6 +735,8 @@ export default function Payments() {
       .sort((a, b) => b.daysLate - a.daysLate || (a.dueIn ?? Infinity) - (b.dueIn ?? Infinity) || a.player.localeCompare(b.player));
     const marked = recipients.filter((r) => chosen || r.overdue > 0);
     setNotifyTarget({ recipients, ids: marked.map((r) => r.id) });
+    // Otra persona del club pudo haber avisado desde que se abrió la página
+    loadWhatsapp();
     setNotifyMessage(DEFAULT_NOTIFY_MESSAGE);
     // WhatsApp de entrada si a alguien se le puede escribir: para el envío masivo basta con "Enviar"
     const viaWhatsapp = !!whatsapp?.configured && (!EMAIL_AVAILABLE || marked.some(canWhatsapp));
@@ -759,7 +761,15 @@ export default function Payments() {
     }
   };
 
-  const whatsappCount = notifyTarget?.recipients.filter((r) => notifyTarget.ids.includes(r.id) && canWhatsapp(r)).length ?? 0;
+  /** El servidor no repite el aviso al mismo celular hasta que pase un tiempo */
+  const recentNotice = (r: NotifyRecipient) => {
+    const found = whatsapp?.recent?.find((n) =>
+      n.player_id === r.id && formatMobile(n.phone) === r.phone && new Date(n.available_at).getTime() > Date.now());
+    return found && { sentAt: found.created_at, availableAt: found.available_at };
+  };
+  const reachable = notifyTarget?.recipients.filter((r) => notifyTarget.ids.includes(r.id) && canWhatsapp(r)) ?? [];
+  const whatsappCount = reachable.filter((r) => !recentNotice(r)).length;
+  const recentCount = reachable.length - whatsappCount;
 
   const notifyByEmail = async (ids: string[]) => {
     try {
@@ -789,7 +799,9 @@ export default function Payments() {
       const result = await sendReminders(ids);
       const description = describeResult(result);
       if (result.queued > 0) toast.success("Recordatorios en camino", { description });
-      else toast.error("No se envió ningún WhatsApp", { description });
+      else if (result.skipped_recent && !result.failed) {
+        toast.info("No hacía falta enviar otro WhatsApp", { description: `${description}. No se cobró nada.` });
+      } else toast.error("No se envió ningún WhatsApp", { description });
       return true;
     } catch (error) {
       toast.error("No se pudieron enviar los WhatsApp", { description: apiErrorMessage(error) || undefined });
@@ -1730,7 +1742,8 @@ export default function Payments() {
           <div className="space-y-4 min-w-0">
             {notifyTarget && (
               <NotifyRecipients
-                recipients={notifyTarget.recipients} selected={notifyTarget.ids} disabled={notifyLoading}
+                recipients={notifyTarget.recipients} selected={notifyTarget.ids}
+                recentOf={recentNotice} disabled={notifyLoading}
                 onChange={(ids) => setNotifyTarget({ ...notifyTarget, ids })}
                 onPhoneChange={isAdmin ? correctPhone : undefined}
               />
@@ -1772,6 +1785,12 @@ export default function Payments() {
                   Texto fijo, aprobado por WhatsApp. Solo llega a quienes tienen mensualidades vencidas:{" "}
                   <b className="text-foreground">{whatsappCount} mensaje(s) · hasta {money(whatsappCount * whatsapp.unit_cost)}</b>
                 </p>
+                {recentCount > 0 && (
+                  <p role="status" className="text-xs text-[hsl(var(--kpi-amber))]">
+                    {recentCount === 1 ? "A 1 acudiente ya se le avisó" : `A ${recentCount} acudientes ya se les avisó`} hace
+                    poco: para no molestar ni cobrar doble, no se repite todavía.
+                  </p>
+                )}
               </div>
             )}
             <Button className="w-full gap-2" onClick={sendNotification} disabled={notifyLoading || !notifyTarget?.ids.length || !(channels.email || (channels.whatsapp && whatsappCount > 0))}>
