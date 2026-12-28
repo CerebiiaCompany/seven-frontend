@@ -76,6 +76,7 @@ const openDialog = async () => {
   fireEvent.click(screen.getByRole("button", { name: "Notificar" }));
   return within(screen.getByRole("dialog"));
 };
+const everyone = (dialog: ReturnType<typeof within>) => fireEvent.click(dialog.getByRole("button", { name: "Todos (3)" }));
 const check = (dialog: ReturnType<typeof within>, name: string) => fireEvent.click(dialog.getByRole("checkbox", { name }));
 const send = (dialog: ReturnType<typeof within>) => act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Enviar" })); });
 const posts = () => vi.mocked(api.post).mock.calls.map(([url]) => url);
@@ -95,6 +96,7 @@ it("muestra en pesos lo que se debe, el consumo, lo pagado y los estados", async
 it("envía solo por WhatsApp, avisa el costo antes y actualiza el consumo", async () => {
   vi.mocked(api.post).mockResolvedValue(result());
   const dialog = await openDialog();
+  everyone(dialog);
   check(dialog, "WhatsApp");
   expect(dialog.getByText("Hola {acudiente}, {deportista} debe {saldo}.")).toBeInTheDocument();
   expect(dialog.getByText("2 mensaje(s) · hasta $110")).toBeInTheDocument();
@@ -107,6 +109,36 @@ it("envía solo por WhatsApp, avisa el costo antes y actualiza el consumo", asyn
   });
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   await waitFor(async () => expect(await usage()).toHaveTextContent("32 mensajes"));
+});
+
+it("muestra cuánto y hace cuánto debe cada acudiente, y deja elegir a quién avisar", async () => {
+  vi.mocked(api.post).mockResolvedValue(result({ total: 1, queued: 1, skipped_not_due: 0 }));
+  players.push(player("d", iso(-100)));
+  try {
+    const dialog = await openDialog();
+    const rows = dialog.getAllByRole("listitem");
+    // De mayor a menor atraso; solo vienen marcados los que están en mora
+    expect(rows.map((r) => r.textContent?.match(/Deportista \w/)?.[0])).toEqual(["Deportista d", "Deportista a", "Deportista b", "Deportista c"]);
+    expect(rows[0]).toHaveTextContent(/Debe 4 mensualidades · 100 días de atraso.*\$400[.,]?000/);
+    expect(rows[1]).toHaveTextContent("Debe 1 mensualidad · 3 días de atraso");
+    expect(rows[2]).toHaveTextContent("Al día · la próxima vence en 2 días");
+    expect(rows[3]).toHaveTextContent("No debe mensualidades");
+    expect(rows.map((r) => (within(r).getByRole("checkbox") as HTMLInputElement).checked)).toEqual([true, true, false, false]);
+
+    fireEvent.click(dialog.getByRole("button", { name: "Ninguno" }));
+    expect(dialog.getByRole("button", { name: "Enviar" })).toBeDisabled();
+    fireEvent.click(dialog.getByRole("button", { name: "Más de 60 días (1)" }));
+    expect(dialog.getByText("1 de 4 seleccionado(s)")).toBeInTheDocument();
+    fireEvent.click(within(rows[2]).getByRole("checkbox"));
+    fireEvent.click(within(rows[0]).getByRole("checkbox"));
+    check(dialog, "Correo");
+    check(dialog, "WhatsApp");
+    expect(dialog.getByText("1 mensaje(s) · hasta $55")).toBeInTheDocument();
+    await send(dialog);
+    expect(api.post).toHaveBeenCalledExactlyOnceWith("/whatsapp/reminders/", { player_ids: ["b"] });
+  } finally {
+    players.pop();
+  }
 });
 
 it("por defecto solo envía correo y sin canales no deja enviar", async () => {

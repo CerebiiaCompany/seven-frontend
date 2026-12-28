@@ -26,6 +26,7 @@ import { fetchAllPages } from "@/lib/pagination";
 import { canAccessPath } from "@/lib/access";
 import { outOfRange, type CategoryAgeAlert } from "@/lib/categoryAge";
 import { CategoryAgeNotice } from "@/components/player/CategoryAgeNotice";
+import { NotifyRecipients, toRecipient, type NotifyRecipient } from "@/components/NotifyRecipients";
 import { PlayerBillingDialog } from "@/components/PlayerBillingDialog";
 import { WhatsappRemindersPanel } from "@/components/WhatsappRemindersPanel";
 import { WhatsappSettlementsDialog } from "@/components/WhatsappSettlements";
@@ -297,7 +298,7 @@ export default function Payments() {
   const [customLoading, setCustomLoading] = useState(false);
   const [notifyingId, setNotifyingId] = useState<string | null>(null);
 
-  const [notifyTarget, setNotifyTarget] = useState<{ ids: string[] } | null>(null);
+  const [notifyTarget, setNotifyTarget] = useState<{ recipients: NotifyRecipient[]; ids: string[] } | null>(null);
   const [chargesNotice, setChargesNotice] = useState<DebtGroup | null>(null);
   const [notifyMessage, setNotifyMessage] = useState("");
   const [channels, setChannels] = useState({ email: true, whatsapp: false });
@@ -718,19 +719,24 @@ export default function Payments() {
     });
 
   // ---- notificaciones por correo y WhatsApp ----
-  const openNotify = (ids: string[]) => {
+  /** `chosen`: el usuario ya eligió a quiénes; si no, vienen marcados solo los que están en mora */
+  const openNotify = (ids: string[], chosen = true) => {
     if (!ids.length) {
       toast.error("No hay destinatarios");
       return;
     }
-    setNotifyTarget({ ids });
+    const wanted = new Set(ids);
+    const recipients = players.filter((p) => wanted.has(p.id))
+      .map((p) => toRecipient(p, summaryOf(p.id)))
+      .sort((a, b) => b.daysLate - a.daysLate || (a.dueIn ?? Infinity) - (b.dueIn ?? Infinity) || a.player.localeCompare(b.player));
+    setNotifyTarget({ recipients, ids: recipients.filter((r) => chosen || r.overdue > 0).map((r) => r.id) });
     setNotifyMessage(DEFAULT_NOTIFY_MESSAGE);
     setChannels({ email: true, whatsapp: false });
   };
 
   /** A quiénes escribiría WhatsApp: el backend omite a quien no debe mensualidades */
-  const whatsappCount = notifyTarget?.ids.filter((id) =>
-    summaryOf(id)?.schedule.some((s) => !s.paid && isDueSoon(s.dueDate))).length ?? 0;
+  const whatsappCount = notifyTarget?.recipients.filter((r) =>
+    notifyTarget.ids.includes(r.id) && (r.overdue > 0 || r.dueIn !== null)).length ?? 0;
 
   const notifyByEmail = async (ids: string[]) => {
     try {
@@ -866,7 +872,7 @@ export default function Payments() {
       <div className="flex gap-2 lg:ml-auto">
         <Button
           variant="outline" size="sm" className="gap-2"
-          onClick={() => openNotify(selectedIds.length ? selectedIds : filteredPlayers.map((p) => p.id))}
+          onClick={() => selectedIds.length ? openNotify(selectedIds) : openNotify(filteredPlayers.map((p) => p.id), false)}
         >
           <Send className="w-4 h-4" />Notificar{selectedIds.length ? ` (${selectedIds.length})` : ""}
         </Button>
@@ -1693,15 +1699,18 @@ export default function Payments() {
 
       {/* ── DIÁLOGO: notificación ── */}
       <Dialog open={!!notifyTarget} onOpenChange={(open) => !open && !notifyLoading && setNotifyTarget(null)}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Enviar notificación</DialogTitle>
-            <DialogDescription>
-              {notifyTarget?.ids.length} destinatario(s)
-              {notifyTarget?.ids.length === 1 ? ` · ${players.find((p) => p.id === notifyTarget.ids[0])?.full_name ?? ""}` : ""}
-            </DialogDescription>
+            <DialogDescription>{notifyTarget?.ids.length} de {notifyTarget?.recipients.length} seleccionado(s)</DialogDescription>
           </DialogHeader>
-          <div className="space-y-4">
+          <div className="space-y-4 min-w-0">
+            {notifyTarget && (
+              <NotifyRecipients
+                recipients={notifyTarget.recipients} selected={notifyTarget.ids} disabled={notifyLoading}
+                onChange={(ids) => setNotifyTarget({ ...notifyTarget, ids })}
+              />
+            )}
             <div className="space-y-1">
               <div className="flex gap-4">
                 <label className="flex items-center gap-2 text-sm">
@@ -1741,7 +1750,7 @@ export default function Payments() {
                 </p>
               </div>
             )}
-            <Button className="w-full gap-2" onClick={sendNotification} disabled={notifyLoading || !(channels.email || (channels.whatsapp && whatsappCount > 0))}>
+            <Button className="w-full gap-2" onClick={sendNotification} disabled={notifyLoading || !notifyTarget?.ids.length || !(channels.email || (channels.whatsapp && whatsappCount > 0))}>
               {notifyLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
               Enviar
             </Button>
