@@ -220,6 +220,32 @@ it("si otra persona avisó justo antes, no lo muestra como error", async () => {
   expect(toast.error).not.toHaveBeenCalled();
 });
 
+it("selecciona de una vez a todos los que cumplen el filtro, en todas las páginas", async () => {
+  const extra = Array.from({ length: 30 }, (_, i) => player(`x${i}`, iso(-3)));
+  players.push(...extra);
+  try {
+    render(<Payments />, { wrapper: MemoryRouter });
+    await usage();
+    const all = () => screen.getByRole("checkbox", { name: "Seleccionar todos" });
+    fireEvent.click(all());
+    expect(screen.getByRole("button", { name: "Notificar (33)" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Seleccionar Deportista a" }));
+    expect(all()).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Notificar (32)" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Quitar selección" }));
+
+    // Con un filtro, solo marca y desmarca a los que se ven en el resultado
+    fireEvent.click(screen.getByRole("checkbox", { name: "Seleccionar Deportista a" }));
+    fireEvent.change(screen.getByPlaceholderText("Buscar deportista o acudiente..."), { target: { value: "Deportista x1" } });
+    fireEvent.click(all());
+    expect(screen.getByRole("button", { name: "Notificar (12)" })).toBeInTheDocument();
+    fireEvent.click(all());
+    expect(screen.getByRole("button", { name: "Notificar (1)" })).toBeInTheDocument();
+  } finally {
+    players.splice(-extra.length);
+  }
+});
+
 it("el correo se ve deshabilitado y nunca se envía", async () => {
   vi.mocked(api.post).mockResolvedValue(result({ total: 1, skipped_not_due: 0 }));
   const dialog = await openDialog();

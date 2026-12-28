@@ -866,6 +866,13 @@ export default function Payments() {
   const toggleSelect = (id: string) =>
     setSelectedIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
 
+  // Los que cumplen los filtros, en todas las páginas y no solo en la visible
+  const allSelected = filteredPlayers.length > 0 && filteredPlayers.every((p) => selectedIds.includes(p.id));
+  const toggleAll = () => {
+    const ids = filteredPlayers.map((p) => p.id);
+    setSelectedIds((prev) => allSelected ? prev.filter((id) => !ids.includes(id)) : [...new Set([...prev, ...ids])]);
+  };
+
   // ---- loading state ----
   const loading = loadingPlayers || loadingPayments;
   const ready = !loading && loadedPlayers !== null && loadedPayments !== null;
@@ -1073,6 +1080,20 @@ export default function Payments() {
                     </p>
                   ) : (
                     <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
+                      <div className="flex min-h-9 flex-wrap items-center gap-x-4 gap-y-1 px-4 text-sm">
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <Checkbox checked={allSelected} onCheckedChange={toggleAll} aria-label="Seleccionar todos" />
+                          Seleccionar todos ({filteredPlayers.length})
+                        </label>
+                        {selectedIds.length > 0 && (
+                          <>
+                            <span className="text-muted-foreground">{selectedIds.length} seleccionado(s)</span>
+                            <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => setSelectedIds([])}>
+                              Quitar selección
+                            </Button>
+                          </>
+                        )}
+                      </div>
                       <Table>
                         <TableHeader>
                           <TableRow>
