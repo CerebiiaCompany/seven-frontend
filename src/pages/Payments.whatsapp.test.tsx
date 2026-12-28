@@ -186,6 +186,26 @@ it("el admin corrige el celular sin salir de la ventana", async () => {
   }
 });
 
+it("no deja enviar con un celular a medio corregir", async () => {
+  auth.role = "admin";
+  const dialog = await openDialog();
+  const edit = () => {
+    fireEvent.click(dialog.getByRole("button", { name: "Corregir celular del acudiente de Deportista a" }));
+    fireEvent.change(dialog.getByLabelText("Celular del acudiente"), { target: { value: "3110000000" } });
+  };
+  const sendButton = () => dialog.getByRole("button", { name: "Enviar 1 WhatsApp · $55" });
+  edit();
+  expect(sendButton()).toBeDisabled();
+  expect(dialog.getByRole("alert")).toHaveTextContent("Guarda o cancela el cambio de celular antes de enviar.");
+  fireEvent.click(dialog.getByRole("button", { name: "Cancelar" }));
+  expect(sendButton()).toBeEnabled();
+  edit();
+  vi.mocked(api.patch).mockResolvedValueOnce({ data: { phone: "+573110000000" } });
+  await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Guardar" })); });
+  expect(sendButton()).toBeEnabled();
+  expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
+});
+
 it("el auxiliar no puede corregir celulares", async () => {
   const dialog = await openDialog();
   expect(dialog.queryByRole("button", { name: /Corregir/ })).not.toBeInTheDocument();

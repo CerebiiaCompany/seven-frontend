@@ -309,6 +309,7 @@ export default function Payments() {
   const [whatsapp, setWhatsapp] = useState<WhatsappSummary | null>(null);
   const [settlementsOpen, setSettlementsOpen] = useState(false);
   const [notifyLoading, setNotifyLoading] = useState(false);
+  const [editingPhone, setEditingPhone] = useState(false);
 
   const [manualTarget, setManualTarget] = useState<ManualTarget | null>(null);
   const [manualPickerOpen, setManualPickerOpen] = useState(false);
@@ -1767,6 +1768,7 @@ export default function Payments() {
                 recentOf={recentNotice} disabled={notifyLoading}
                 onChange={(ids) => setNotifyTarget({ ...notifyTarget, ids })}
                 onPhoneChange={isAdmin ? correctPhone : undefined}
+                onEditingChange={setEditingPhone}
               />
             )}
             <div className="space-y-1">
@@ -1814,7 +1816,12 @@ export default function Payments() {
                 )}
               </div>
             )}
-            <Button className="w-full gap-2" onClick={sendNotification} disabled={notifyLoading || !notifyTarget?.ids.length || !(channels.email || (channels.whatsapp && whatsappCount > 0))}>
+            {editingPhone && (
+              <p role="alert" className="text-xs text-[hsl(var(--kpi-amber))]">
+                Guarda o cancela el cambio de celular antes de enviar.
+              </p>
+            )}
+            <Button className="w-full gap-2" onClick={sendNotification} disabled={notifyLoading || editingPhone || !notifyTarget?.ids.length || !(channels.email || (channels.whatsapp && whatsappCount > 0))}>
               {notifyLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
               {channels.whatsapp && !channels.email && whatsapp && whatsappCount > 0
                 ? `Enviar ${whatsappCount} WhatsApp · ${money(whatsappCount * whatsapp.unit_cost)}`
