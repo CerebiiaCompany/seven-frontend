@@ -58,6 +58,7 @@ beforeEach(() => {
   auth.role = "admin";
   rows = [row(1), row(2, alert)];
   vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (url === "/whatsapp/reminders/summary/") throw new Error("sin WhatsApp");
     if (url === "/categories/") return { data: categories };
     if (url === "/players/categories/") return { data: ["Sub-15", "Sub-17"] };
     const detail = rows.find((r) => url === `/players/${r.slug}/`);
