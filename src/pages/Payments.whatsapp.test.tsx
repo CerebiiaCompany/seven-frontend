@@ -33,7 +33,7 @@ const player = (id: string, first: string) => ({
   billing: { first_payment_date: first, enrollment_fee: 0, monthly_fee: 100000, awaiting_first_payment: false, next_enrollment: null },
   payment_standing: { paz_y_salvo: true, payment_state: "al_dia", reason: "", overdue_periods: [] },
 });
-// Dos deben la mensualidad; al tercero no le vence hasta dentro de 20 días
+// Solo la primera está vencida; a la segunda le vence en 2 días y al tercero no le vence hasta dentro de 20 días
 const players = [player("a", iso(-3)), player("b", iso(2)), player("c", iso(20))];
 const summary = {
   configured: true, unit_cost: 55, template: "Hola {{1}}, {{2}} debe {{3}}.",
@@ -68,7 +68,7 @@ beforeEach(() => {
   });
 });
 
-const result = (extra = {}) => ({ data: { total: 3, queued: 2, failed: 0, skipped_not_due: 1, skipped_recent: 0, ...extra } });
+const result = (extra = {}) => ({ data: { total: 3, queued: 1, failed: 0, skipped_not_due: 2, skipped_recent: 0, ...extra } });
 const usage = () => screen.findByRole("region", { name: "Consumo de WhatsApp" });
 const openDialog = async () => {
   render(<Payments />, { wrapper: MemoryRouter });
@@ -99,16 +99,16 @@ it("envía solo por WhatsApp, avisa el costo antes y actualiza el consumo", asyn
   everyone(dialog);
   check(dialog, "WhatsApp");
   expect(dialog.getByText("Hola {acudiente}, {deportista} debe {saldo}.")).toBeInTheDocument();
-  expect(dialog.getByText("2 mensaje(s) · hasta $110")).toBeInTheDocument();
+  expect(dialog.getByText("1 mensaje(s) · hasta $55")).toBeInTheDocument();
   check(dialog, "Correo");
-  current = { ...summary, total_messages: 32, total_cost: 1760 };
+  current = { ...summary, total_messages: 31, total_cost: 1705 };
   await send(dialog);
   expect(api.post).toHaveBeenCalledExactlyOnceWith("/whatsapp/reminders/", { player_ids: ["a", "b", "c"] });
   expect(toast.success).toHaveBeenCalledWith("Recordatorios en camino", {
-    description: "2 WhatsApp en proceso de envío · 1 sin mensualidades por pagar",
+    description: "1 WhatsApp en proceso de envío · 2 sin mensualidades vencidas",
   });
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  await waitFor(async () => expect(await usage()).toHaveTextContent("32 mensajes"));
+  await waitFor(async () => expect(await usage()).toHaveTextContent("31 mensajes"));
 });
 
 it("muestra cuánto y hace cuánto debe cada acudiente, y deja elegir a quién avisar", async () => {
@@ -129,13 +129,13 @@ it("muestra cuánto y hace cuánto debe cada acudiente, y deja elegir a quién a
     expect(dialog.getByRole("button", { name: "Enviar" })).toBeDisabled();
     fireEvent.click(dialog.getByRole("button", { name: "Más de 60 días (1)" }));
     expect(dialog.getByText("1 de 4 seleccionado(s)")).toBeInTheDocument();
-    fireEvent.click(within(rows[2]).getByRole("checkbox"));
+    fireEvent.click(within(rows[1]).getByRole("checkbox"));
     fireEvent.click(within(rows[0]).getByRole("checkbox"));
     check(dialog, "Correo");
     check(dialog, "WhatsApp");
     expect(dialog.getByText("1 mensaje(s) · hasta $55")).toBeInTheDocument();
     await send(dialog);
-    expect(api.post).toHaveBeenCalledExactlyOnceWith("/whatsapp/reminders/", { player_ids: ["b"] });
+    expect(api.post).toHaveBeenCalledExactlyOnceWith("/whatsapp/reminders/", { player_ids: ["a"] });
   } finally {
     players.pop();
   }

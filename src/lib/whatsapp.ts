@@ -87,6 +87,6 @@ export const voidSettlement = async (id: string) => { await api.post(`${SETTLEME
 export const describeResult = (r: ReminderResult) => [
   `${r.queued} WhatsApp en proceso de envío`,
   r.failed ? `${r.failed} con error` : "",
-  r.skipped_not_due ? `${r.skipped_not_due} sin mensualidades por pagar` : "",
+  r.skipped_not_due ? `${r.skipped_not_due} sin mensualidades vencidas` : "",
   r.skipped_recent ? `${r.skipped_recent} ya notificado(s) hace poco` : "",
 ].filter(Boolean).join(" · ");

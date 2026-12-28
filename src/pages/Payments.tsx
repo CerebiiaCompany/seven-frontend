@@ -734,9 +734,9 @@ export default function Payments() {
     setChannels({ email: true, whatsapp: false });
   };
 
-  /** A quiénes escribiría WhatsApp: el backend omite a quien no debe mensualidades */
+  /** A quiénes escribiría WhatsApp: el backend omite a quien no tiene mensualidades vencidas */
   const whatsappCount = notifyTarget?.recipients.filter((r) =>
-    notifyTarget.ids.includes(r.id) && (r.overdue > 0 || r.dueIn !== null)).length ?? 0;
+    notifyTarget.ids.includes(r.id) && r.overdue > 0).length ?? 0;
 
   const notifyByEmail = async (ids: string[]) => {
     try {
@@ -1745,7 +1745,7 @@ export default function Payments() {
                   {whatsapp.template.replace("{{1}}", "{acudiente}").replace("{{2}}", "{deportista}").replace("{{3}}", "{saldo}")}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  Texto fijo, aprobado por WhatsApp. Solo llega a quienes deben mensualidades:{" "}
+                  Texto fijo, aprobado por WhatsApp. Solo llega a quienes tienen mensualidades vencidas:{" "}
                   <b className="text-foreground">{whatsappCount} mensaje(s) · hasta {money(whatsappCount * whatsapp.unit_cost)}</b>
                 </p>
               </div>
