@@ -73,7 +73,7 @@ export const fetchReminders = async (params: { page: number; page_size: number; 
 export const sendReminders = async (playerIds: string[]) =>
   (await api.post<ReminderResult>(URL, { player_ids: playerIds })).data;
 
-/** Pide al servidor consultar en YCloud el estado de los que siguen en proceso */
+/** Pide al servidor retomar los envíos que quedaron a medias; los estados los avisa Meta */
 export const syncReminders = async () => { await api.post(`${URL}sync/`); };
 
 const SETTLEMENTS_URL = "/whatsapp/settlements/";
