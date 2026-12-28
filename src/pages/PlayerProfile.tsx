@@ -210,6 +210,13 @@ const PlayerProfile = () => {
 
   return (
     <DashboardLayout>
+      {/* `key`: al pasar a la ficha de otro deportista el aviso vuelve a salir. */}
+      <CategoryAgeNotice
+        key={real.id}
+        single
+        players={real.ageAlert ? [real.ageAlert] : []}
+        onChanged={(data) => setReal(playerFromDetail(data))}
+      />
       <div className="p-4 sm:p-6 lg:p-8 max-w-[1400px] min-w-0">
         {/* Back */}
         <motion.button
@@ -257,12 +264,6 @@ const PlayerProfile = () => {
             </div>
           </div>
         </motion.div>
-
-        <CategoryAgeNotice
-          className="mb-6"
-          players={real.ageAlert ? [real.ageAlert] : []}
-          onChanged={(data) => setReal(playerFromDetail(data))}
-        />
 
         {/* Asistencia real (registros de TrainingAttendance) */}
         <div className="flex items-center gap-2 mb-3">
