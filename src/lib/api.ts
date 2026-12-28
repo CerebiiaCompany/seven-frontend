@@ -86,7 +86,10 @@ api.interceptors.response.use(
         const { data } = await axios.post(
           `${import.meta.env.VITE_API_URL ?? "http://localhost:8000/api/v1"}/auth/token/refresh/`,
           { refresh: refreshToken },
+          { timeout: 15_000 },
         );
+        // La sesión cambió mientras se renovaba (salió o entró con otra cuenta): no se pisa
+        if (localStorage.getItem(TOKEN_KEYS.refresh) !== refreshToken) throw error;
         localStorage.setItem(TOKEN_KEYS.access, data.access);
         // simplejwt rota el refresh con ROTATE_REFRESH_TOKENS=True
         if (data.refresh) {
@@ -95,9 +98,20 @@ api.interceptors.response.use(
         processQueue(null);
         return api(originalRequest);
       } catch (refreshError) {
+        const status = axios.isAxiosError(refreshError) ? refreshError.response?.status : undefined;
+        const rejected = status === 400 || status === 401;
+        const storedToken = localStorage.getItem(TOKEN_KEYS.refresh);
+        // El token es de un solo uso: si otra pestaña ya lo renovó, se usa el suyo
+        if (rejected && storedToken && storedToken !== refreshToken) {
+          processQueue(null);
+          return api(originalRequest);
+        }
         processQueue(refreshError);
-        clearSession();
-        window.location.href = "/login";
+        // Sin red, o con el servidor caído o saturado, la sesión sigue siendo válida
+        if (rejected) {
+          clearSession();
+          window.location.href = "/login";
+        }
         return Promise.reject(refreshError);
       } finally {
         isRefreshing = false;
