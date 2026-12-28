@@ -28,7 +28,7 @@ import { outOfRange, type CategoryAgeAlert } from "@/lib/categoryAge";
 import { CategoryAgeNotice } from "@/components/player/CategoryAgeNotice";
 import { PlayerBillingDialog } from "@/components/PlayerBillingDialog";
 import { WhatsappRemindersPanel } from "@/components/WhatsappRemindersPanel";
-import { WhatsappSettlementsDialog } from "@/components/WhatsappSettlementsDialog";
+import { WhatsappSettlementsDialog } from "@/components/WhatsappSettlements";
 import { WhatsappUsageBar } from "@/components/WhatsappUsageBar";
 import { describeResult, fetchWhatsappSummary, sendReminders, type WhatsappSummary } from "@/lib/whatsapp";
 import { useAuth } from "@/contexts/AuthContext";
@@ -1687,8 +1687,7 @@ export default function Payments() {
 
       {settlementsOpen && whatsapp && (
         <WhatsappSettlementsDialog
-          balance={whatsapp.balance} canEdit={isAdmin}
-          onClose={() => setSettlementsOpen(false)} onChange={loadWhatsapp}
+          balance={whatsapp.balance} onClose={() => setSettlementsOpen(false)}
         />
       )}
 

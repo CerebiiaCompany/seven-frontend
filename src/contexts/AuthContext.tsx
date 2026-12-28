@@ -11,7 +11,7 @@ export type AuthUser = {
   photo: string | null;
   /** Solo psicólogos: URL (prefirmada) de la foto de su tarjeta profesional. */
   professional_card?: string | null;
-  role: "admin" | "aux_admin" | "coach" | "psychologist" | "player";
+  role: "admin" | "aux_admin" | "coach" | "psychologist" | "player" | "super_admin";
   is_staff: boolean;
   is_verified: boolean;
   must_change_password: boolean;

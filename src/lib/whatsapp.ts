@@ -1,7 +1,7 @@
 import api from "@/lib/api";
 import { fetchAllPages } from "@/lib/pagination";
 
-/** Recordatorios de mensualidad por WhatsApp (`/whatsapp/reminders/`, admin y aux_admin). */
+/** Recordatorios de mensualidad por WhatsApp (`/whatsapp/reminders/`: envía el club, Cerebiia consulta). */
 
 export type ReminderGroup = "in_progress" | "sent" | "error";
 

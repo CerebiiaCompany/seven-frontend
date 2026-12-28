@@ -8,8 +8,9 @@ const messages = (n: number) => `${n.toLocaleString("es-CO")} ${n === 1 ? "mensa
 
 interface Props {
   summary: WhatsappSummary;
-  onAudit: () => void;
-  onSettlements: () => void;
+  /** Sin estas acciones no se muestran sus botones (el backoffice ya tiene todo a la vista) */
+  onAudit?: () => void;
+  onSettlements?: () => void;
 }
 
 /** Lo que se debe a Cerebiia por mensajería, el consumo y en qué van los mensajes. */
@@ -36,8 +37,8 @@ export function WhatsappUsageBar({ summary, onAudit, onSettlements }: Props) {
           <span className="block">Este mes: <b className="text-foreground">{money(summary.month_cost)}</b> ({messages(summary.month_messages)})</span>
         </p>
         <div className="ml-auto flex">
-          <Button variant="ghost" size="sm" onClick={onSettlements}>Pagos a Cerebiia</Button>
-          <Button variant="ghost" size="sm" onClick={onAudit}>Ver mensajes</Button>
+          {onSettlements && <Button variant="ghost" size="sm" onClick={onSettlements}>Pagos a Cerebiia</Button>}
+          {onAudit && <Button variant="ghost" size="sm" onClick={onAudit}>Ver mensajes</Button>}
         </div>
       </div>
       <div className="flex h-2 gap-0.5 overflow-hidden rounded-full bg-muted" aria-hidden>

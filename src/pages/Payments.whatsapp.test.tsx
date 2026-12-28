@@ -170,37 +170,11 @@ const openSettlements = async () => {
   return dialog;
 };
 
-it("el admin registra un pago a Cerebiia y baja el saldo", async () => {
-  auth.role = "admin";
-  vi.mocked(api.post).mockResolvedValue({ data: {} });
-  const dialog = await openSettlements();
-  const amount = dialog.getByLabelText("Monto (COP)");
-  expect(amount).toHaveValue(650);
-  fireEvent.change(amount, { target: { value: "600" } });
-  fireEvent.change(dialog.getByLabelText("Referencia (opcional)"), { target: { value: " TRF-10 " } });
-  current = { ...summary, paid_cost: 1600, balance: 50 };
-  await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Guardar pago" })); });
-  expect(api.post).toHaveBeenCalledExactlyOnceWith("/whatsapp/settlements/", { amount: 600, paid_on: iso(0), reference: "TRF-10" });
-  expect(await dialog.findByText("Saldo por pagar: $50")).toBeInTheDocument();
-});
-
-it("el admin anula un pago tras confirmar; los anulados no se vuelven a anular", async () => {
-  auth.role = "admin";
-  vi.mocked(api.post).mockResolvedValue({ data: {} });
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
-  const dialog = await openSettlements();
-  expect(dialog.getByText("Anulado")).toBeInTheDocument();
-  const button = dialog.getByRole("button", { name: "Anular" });
-  fireEvent.click(button);
-  expect(api.post).not.toHaveBeenCalled();
-  await act(async () => { fireEvent.click(button); });
-  expect(posts()).toEqual(["/whatsapp/settlements/s1/void/"]);
-  confirm.mockRestore();
-});
-
-it("el auxiliar solo ve el historial de pagos a Cerebiia", async () => {
+it.each(["admin", "aux_admin"])("%s solo ve el historial de pagos a Cerebiia", async (role) => {
+  auth.role = role;
   const dialog = await openSettlements();
   expect(dialog.getByText("Ref. TRF-9")).toBeInTheDocument();
+  expect(dialog.getByText(/Saldo por pagar: \$650\. Los pagos los registra Cerebiia/)).toBeInTheDocument();
   expect(dialog.queryByRole("button", { name: "Guardar pago" })).not.toBeInTheDocument();
   expect(dialog.queryByRole("button", { name: "Anular" })).not.toBeInTheDocument();
 });

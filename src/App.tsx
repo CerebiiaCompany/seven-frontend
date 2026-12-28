@@ -22,6 +22,7 @@ import Reports from "./pages/Reports.tsx";
 import Payments from "./pages/Payments.tsx";
 import Finance from "./pages/Finance.tsx";
 import Family from "./pages/Family.tsx";
+import Backoffice from "./pages/Backoffice.tsx";
 import Forms from "./pages/Forms.tsx";
 import PublicRegister from "./pages/PublicRegister.tsx";
 import SettingsPage from "./pages/Settings.tsx";
@@ -66,6 +67,7 @@ const App = () => (
             <Route path="/payments" element={<ProtectedRoute><Payments /></ProtectedRoute>} />
             <Route path="/family" element={<ProtectedRoute><Family /></ProtectedRoute>} />
             <Route path="/forms" element={<ProtectedRoute><Forms /></ProtectedRoute>} />
+            <Route path="/backoffice" element={<ProtectedRoute><Backoffice /></ProtectedRoute>} />
             <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
             <Route path="*" element={<NotFound />} />
           </Routes>
