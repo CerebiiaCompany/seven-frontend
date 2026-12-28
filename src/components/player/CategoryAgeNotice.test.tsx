@@ -192,6 +192,39 @@ describe("Cerrar el aviso", () => {
     expect(await screen.findByRole("button", { name: "Cambiar de categoría a Jugador 1" })).toBeInTheDocument();
   });
 
+  it("en el móvil empieza plegado, y filtrar o cambiar a alguien no lo pliega ni despliega", async () => {
+    rows = [row(1, alert), row(2, alert)];
+    openApp("/players");
+    // jsdom no aplica el CSS: plegada, la lista solo se ve desde `sm`.
+    const toggle = async () => within(await screen.findByRole("region", { name: "Edad fuera de rango" })).findByRole("button", { name: /fuera del rango/ });
+    const list = () => within(notice()!).getByRole("list");
+    expect(await toggle()).toHaveAttribute("aria-expanded", "false");
+    expect(await toggle()).toHaveAttribute("aria-controls", list().id);
+    expect(await toggle()).toHaveTextContent("2 fuera de rango");
+    expect(list()).toHaveClass("hidden", "sm:block");
+
+    fireEvent.click(await toggle());
+    expect(list()).not.toHaveClass("hidden");
+    fireEvent.click(await toggle());
+    expect(list()).toHaveClass("hidden");
+    fireEvent.click(await toggle());
+
+    fireEvent.click(screen.getByRole("button", { name: "Filtrar Sub-15" }));
+    await waitFor(() => expect(vi.mocked(api.get).mock.lastCall![1]?.params).toMatchObject({ category: "Sub-15" }));
+    await screen.findByText("Fuera de rango: 14 a 15 años", { selector: "tr:first-child *" });
+    expect(list()).not.toHaveClass("hidden");
+
+    const { group, save } = await openDialog();
+    fireEvent.change(group, { target: { value: "g17b" } });
+    fireEvent.click(save);
+    await waitFor(() => expect(within(notice()!).getAllByRole("listitem")).toHaveLength(1));
+    expect(list()).not.toHaveClass("hidden");
+
+    fireEvent.click(screen.getByText("Salir"));
+    fireEvent.click(screen.getByText("Entrar"));
+    expect(await toggle()).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("cancelar el diálogo no lo cierra", async () => {
     openApp("/players");
     const { dialog } = await openDialog();
