@@ -6,6 +6,7 @@ import api from "@/lib/api";
 import { downloadExcelReport } from "@/lib/excelReport";
 import Payments from "./Payments";
 
+vi.mock("@/lib/notifyChannels", () => ({ EMAIL_AVAILABLE: true }));
 vi.mock("@/components/DashboardLayout", () => ({
   DashboardLayout: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));

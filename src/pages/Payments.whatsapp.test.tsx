@@ -21,6 +21,8 @@ vi.mock("@/components/ui/select", () => ({
   SelectContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   SelectItem: ({ value, children }: { value: string; children: React.ReactNode }) => <option value={value}>{children}</option>,
 }));
+const mail = vi.hoisted(() => ({ available: false }));
+vi.mock("@/lib/notifyChannels", () => ({ get EMAIL_AVAILABLE() { return mail.available; } }));
 vi.mock("@/lib/api", () => ({ default: { get: vi.fn(), post: vi.fn(), patch: vi.fn() } }));
 
 const iso = (days: number) => {
@@ -58,6 +60,7 @@ let current: object;
 beforeEach(() => {
   vi.clearAllMocks();
   auth.role = "aux_admin";
+  mail.available = false;
   current = summary;
   settlements = [settlement("s1", {}), settlement("s2", { amount: 70, reference: "", voided_at: "2026-12-02T10:00:00Z" })];
   vi.mocked(api.get).mockImplementation(async (url) => {
@@ -188,7 +191,28 @@ it("el auxiliar no puede corregir celulares", async () => {
   expect(dialog.queryByRole("button", { name: /Corregir/ })).not.toBeInTheDocument();
 });
 
+it("el correo se ve deshabilitado y nunca se envía", async () => {
+  vi.mocked(api.post).mockResolvedValue(result({ total: 1, skipped_not_due: 0 }));
+  const dialog = await openDialog();
+  const email = dialog.getByRole("checkbox", { name: "Correo" });
+  expect(email).toBeDisabled();
+  expect(email).not.toBeChecked();
+  expect(dialog.getByText("Correo (no disponible)")).toBeInTheDocument();
+  fireEvent.click(email);
+  await send(dialog);
+  expect(posts()).toEqual(["/whatsapp/reminders/"]);
+});
+
+it("sin WhatsApp configurado no hay por dónde enviar", async () => {
+  current = { ...summary, configured: false };
+  const dialog = await openDialog();
+  expect(dialog.getByRole("checkbox", { name: "Correo" })).toBeDisabled();
+  expect(dialog.getByRole("checkbox", { name: "WhatsApp" })).toBeDisabled();
+  expect(dialog.getByRole("button", { name: "Enviar" })).toBeDisabled();
+});
+
 it("se puede enviar solo por correo, y sin canales no deja enviar", async () => {
+  mail.available = true;
   vi.mocked(api.post).mockResolvedValue({ data: { total: 3, queued: 3, skipped: 0, failed: 0 } });
   const dialog = await openDialog();
   check(dialog, "WhatsApp");
@@ -199,6 +223,7 @@ it("se puede enviar solo por correo, y sin canales no deja enviar", async () => 
 });
 
 it("si falla WhatsApp, reintentar no repite el correo", async () => {
+  mail.available = true;
   vi.mocked(api.post).mockImplementation(async (url) => {
     if (url === "/payments/notify/") return { data: { total: 3, queued: 3, skipped: 0, failed: 0 } };
     throw new Error("500");

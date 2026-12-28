@@ -26,6 +26,7 @@ import { fetchAllPages } from "@/lib/pagination";
 import { canAccessPath } from "@/lib/access";
 import { outOfRange, type CategoryAgeAlert } from "@/lib/categoryAge";
 import { CategoryAgeNotice } from "@/components/player/CategoryAgeNotice";
+import { EMAIL_AVAILABLE } from "@/lib/notifyChannels";
 import { formatMobile, NotifyRecipients, toRecipient, type NotifyRecipient } from "@/components/NotifyRecipients";
 import { PlayerBillingDialog } from "@/components/PlayerBillingDialog";
 import { WhatsappRemindersPanel } from "@/components/WhatsappRemindersPanel";
@@ -304,7 +305,7 @@ export default function Payments() {
   const [notifyTarget, setNotifyTarget] = useState<{ recipients: NotifyRecipient[]; ids: string[] } | null>(null);
   const [chargesNotice, setChargesNotice] = useState<DebtGroup | null>(null);
   const [notifyMessage, setNotifyMessage] = useState("");
-  const [channels, setChannels] = useState({ email: true, whatsapp: false });
+  const [channels, setChannels] = useState({ email: false, whatsapp: false });
   const [whatsapp, setWhatsapp] = useState<WhatsappSummary | null>(null);
   const [settlementsOpen, setSettlementsOpen] = useState(false);
   const [notifyLoading, setNotifyLoading] = useState(false);
@@ -736,8 +737,8 @@ export default function Payments() {
     setNotifyTarget({ recipients, ids: marked.map((r) => r.id) });
     setNotifyMessage(DEFAULT_NOTIFY_MESSAGE);
     // WhatsApp de entrada si a alguien se le puede escribir: para el envío masivo basta con "Enviar"
-    const viaWhatsapp = !!whatsapp?.configured && marked.some(canWhatsapp);
-    setChannels({ email: !viaWhatsapp, whatsapp: viaWhatsapp });
+    const viaWhatsapp = !!whatsapp?.configured && (!EMAIL_AVAILABLE || marked.some(canWhatsapp));
+    setChannels({ email: EMAIL_AVAILABLE && !viaWhatsapp, whatsapp: viaWhatsapp });
   };
 
   const correctPhone = async (id: string, value: string) => {
@@ -1736,12 +1737,12 @@ export default function Payments() {
             )}
             <div className="space-y-1">
               <div className="flex gap-4">
-                <label className="flex items-center gap-2 text-sm">
+                <label className={`flex items-center gap-2 text-sm ${EMAIL_AVAILABLE ? "" : "text-muted-foreground cursor-not-allowed"}`}>
                   <Checkbox
-                    checked={channels.email} aria-label="Correo"
+                    checked={channels.email} disabled={!EMAIL_AVAILABLE} aria-label="Correo"
                     onCheckedChange={(on) => setChannels({ ...channels, email: on === true })}
                   />
-                  <Mail className="w-4 h-4" />Correo
+                  <Mail className="w-4 h-4" />Correo{!EMAIL_AVAILABLE && " (no disponible)"}
                 </label>
                 <label className={`flex items-center gap-2 text-sm ${whatsapp?.configured ? "" : "text-muted-foreground cursor-not-allowed"}`}>
                   <Checkbox
