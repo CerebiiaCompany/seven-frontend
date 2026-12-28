@@ -4,9 +4,11 @@ import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { ChevronRight, Plus, Search } from "lucide-react";
 import { motion } from "framer-motion";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { AssignCategoryDialog } from "@/components/player/AssignCategoryDialog";
+import { CategoryAgeNotice } from "@/components/player/CategoryAgeNotice";
 import { CheckboxFilter } from "@/components/CheckboxFilter";
 import { ListPagination } from "@/components/ListPagination";
 import { UserAvatar } from "@/components/UserAvatar";
@@ -14,6 +16,7 @@ import { PlayerStandingBadge, type PlayerStanding } from "@/components/PlayerSta
 import { useAuth } from "@/contexts/AuthContext";
 import { usePagination } from "@/hooks/use-pagination";
 import api from "@/lib/api";
+import { outOfRange, type CategoryAgeAlert, type OutOfRangePlayer } from "@/lib/categoryAge";
 import { fetchAllPages } from "@/lib/pagination";
 import { mapApiDetails } from "@/lib/playerDetails";
 
@@ -40,6 +43,8 @@ export interface Player {
   // Paz y salvo (solo confirmados): "inactive" = en mora o sin el primer pago.
   standing?: PlayerStanding | null;
   standingReason?: string;
+  // Edad fuera del rango de su categoría. No se guarda en la caché local.
+  ageAlert?: OutOfRangePlayer | null;
   // Ficha completa de inscripción: solo viene de `fetchPlayer` (detalle) y
   // nunca se guarda en la caché local, porque incluye datos sensibles.
   details?: PlayerDetails;
@@ -111,6 +116,7 @@ export interface ApiPlayer {
   position: string;
   created_at: string;
   payment_standing?: ApiPaymentStanding | null;
+  category_age_alert?: CategoryAgeAlert | null;
   // Campos presentes en el detalle (`/players/{id}/`); opcionales para no
   // depender de ellos en el listado.
   sex?: string;
@@ -155,9 +161,10 @@ export const loadPlayers = (): Player[] => {
   return [];
 };
 
-// La ficha de inscripción (`details`) nunca se persiste en localStorage.
+// La ficha de inscripción (`details`) nunca se persiste en localStorage, ni el
+// aviso de edad: depende de quién lo mira y de la fecha.
 const savePlayers = (players: Player[]) =>
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(players.map(({ details: _details, ...rest }) => rest)));
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(players.map(({ details: _details, ageAlert: _ageAlert, ...rest }) => rest)));
 
 const cachePlayers = (fetched: Player[]) => {
   const merged = new Map(loadPlayers().map((p) => [p.id, p]));
@@ -182,7 +189,8 @@ const mapApiPlayer = (r: ApiPlayer): Player => ({
   id: r.id,
   slug: r.slug,
   name: r.full_name || "Sin nombre",
-  age: ageFrom(r.birth_date) ?? 0,
+  // La del aviso manda: así la lista nunca muestra dos edades distintas.
+  age: r.category_age_alert?.age ?? ageFrom(r.birth_date) ?? 0,
   category: r.category?.name || "Sin categoría",
   hasCategory: Boolean(r.category),
   group: r.group?.name || "",
@@ -198,19 +206,25 @@ const mapApiPlayer = (r: ApiPlayer): Player => ({
   city: r.city,
   standing: r.payment_standing ? (r.payment_standing.paz_y_salvo ? "active" : "inactive") : null,
   standingReason: r.payment_standing?.reason || undefined,
+  ageAlert: outOfRange(r),
 });
 
 /** Activo salvo que el backend indique que no está a paz y salvo (mismo criterio que RegistrationsPanel). */
 export const isInactivePlayer = (p: Pick<Player, "standing">) => p.standing === "inactive";
+
+/** Deportista con su ficha completa, a partir de la respuesta de detalle. */
+export const playerFromDetail = (data: ApiPlayer): Player => {
+  const player = mapApiPlayer(data);
+  cachePlayers([player]);
+  return { ...player, details: mapApiDetails(data) };
+};
 
 // Trae un deportista puntual desde el backend (no depende de haber pasado
 // antes por el listado): así /players/:slug (o un UUID antiguo) funciona también en un refresh
 // o al llegar por link directo.
 export const fetchPlayer = async (idOrSlug: string): Promise<Player> => {
   const { data } = await api.get<ApiPlayer>(`/players/${encodeURIComponent(idOrSlug)}/`);
-  const player = mapApiPlayer(data);
-  cachePlayers([player]);
-  return { ...player, details: mapApiDetails(data) };
+  return playerFromDetail(data);
 };
 
 type StandingFilter = "active" | "inactive";
@@ -312,7 +326,9 @@ const Players = () => {
 
   const replacePlayer = (data: ApiPlayer) => {
     const updated = mapApiPlayer(data);
-    setPlayers((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    // Con un filtro de categoría, quien se cambió a otra sale del listado.
+    const visible = selectedCategories.length === 0 || selectedCategories.includes(updated.category);
+    setPlayers((prev) => prev.flatMap((p) => (p.id !== updated.id ? [p] : visible ? [updated] : [])));
     cachePlayers([updated]);
     loadCategories();
   };
@@ -333,6 +349,12 @@ const Players = () => {
     <DashboardLayout>
       <div className="p-4 sm:p-6 lg:p-8 max-w-[1400px]">
         <motion.h1 initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} className="text-2xl font-display font-bold text-foreground mb-6">Deportistas</motion.h1>
+
+        <CategoryAgeNotice
+          className="mb-6"
+          players={players.flatMap((p) => p.ageAlert ?? [])}
+          onChanged={replacePlayer}
+        />
 
         {/* Filters */}
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.1 }} className="flex flex-col sm:flex-row gap-3 mb-6">
@@ -411,6 +433,14 @@ const Players = () => {
                       </td>
                       <td className="px-5 py-3.5 text-sm text-foreground">
                         {player.category}{player.group ? ` ${player.group}` : ""}
+                        {player.ageAlert && (
+                          <Badge
+                            variant="outline"
+                            className="mt-1 flex w-fit whitespace-nowrap border-[hsl(var(--kpi-amber)/0.5)] text-[hsl(var(--kpi-amber))]"
+                          >
+                            Fuera de rango: {player.ageAlert.alert.range_label}
+                          </Badge>
+                        )}
                         {canAssign && !player.hasCategory && (
                           <Button
                             size="sm"

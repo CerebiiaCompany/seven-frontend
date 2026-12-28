@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { ArrowLeft, Calendar, MapPin, Award, ClipboardCheck, Ruler, Weight, Shirt } from "lucide-react";
-import { loadPlayers, fetchPlayer, playerProfilePath, type Player } from "./Players";
+import { loadPlayers, fetchPlayer, playerFromDetail, playerProfilePath, type Player } from "./Players";
 import { motion } from "framer-motion";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
@@ -13,6 +13,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { PSYCHOLOGICAL_CATEGORY, allowedMethodologiesFor, canViewPsychologicalResults } from "@/lib/exercises";
 import { PsychologicalSummary } from "@/components/PsychologicalTests";
 import { PlayerMethodologyResults } from "@/components/PlayerMethodologyResults";
+import { CategoryAgeNotice } from "@/components/player/CategoryAgeNotice";
 import { PlayerHistory } from "@/components/player/PlayerHistory";
 import { PlayerObservations } from "@/components/player/PlayerObservations";
 import { PlayerPerformanceCharts } from "@/components/player/PlayerPerformanceCharts";
@@ -256,6 +257,12 @@ const PlayerProfile = () => {
             </div>
           </div>
         </motion.div>
+
+        <CategoryAgeNotice
+          className="mb-6"
+          players={real.ageAlert ? [real.ageAlert] : []}
+          onChanged={(data) => setReal(playerFromDetail(data))}
+        />
 
         {/* Asistencia real (registros de TrainingAttendance) */}
         <div className="flex items-center gap-2 mb-3">

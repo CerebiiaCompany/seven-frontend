@@ -5,6 +5,7 @@ interface NamedRef {
 
 export interface CategoryOption extends NamedRef {
   groups: NamedRef[];
+  age_range?: string;
 }
 
 export interface CategoryGroupValue {

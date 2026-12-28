@@ -24,7 +24,8 @@ import type { AuthUser } from "@/contexts/AuthContext";
  *                psicológica; los entrenadores ven las otras tres, ver
  *                `allowedMethodologiesFor` en `lib/exercises.ts`) y
  *                Deportistas (solo lectura, para elegir a quién evaluar).
- * - aux_admin  → únicamente Pagos, Finanzas, Formularios y Contenido.
+ * - aux_admin  → únicamente Pagos, Finanzas, Formularios y Contenido. Como no
+ *                entra a Deportistas, el aviso de edad fuera de rango le sale en Pagos.
  * - player     → Portal Futbolista y Contenido, este último solo para
  *                consultar (también representa a los padres).
  *
