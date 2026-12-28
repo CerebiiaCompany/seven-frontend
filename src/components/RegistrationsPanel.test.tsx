@@ -28,17 +28,23 @@ const empty: ApiPlayer = {
 };
 
 const open = async (player: ApiPlayer) => {
-  vi.mocked(api.get).mockImplementation(async (url) => ({ data: url === "/players/" ? { results: [player], next: null } : [] }));
+  // El listado no trae la ficha: solo llega al abrir el detalle.
+  const { medical_notes: _medical, address: _address, guardian_document_id: _document, ...row } = player;
+  vi.mocked(api.get).mockImplementation(async (url) => ({
+    data: url === "/players/" ? { results: [row], next: null } : url === "/players/p1/" ? player : [],
+  }));
   render(<RegistrationsPanel />);
   fireEvent.click(await screen.findByRole("button", { name: `Ver inscripción de ${player.full_name}` }));
-  return screen.getByRole("dialog");
+  const dialog = screen.getByRole("dialog");
+  await within(dialog).findByText("Cuenta");
+  return dialog;
 };
 const answer = (dialog: HTMLElement, label: string) => within(dialog).getByText(label).nextElementSibling;
 
 beforeEach(() => { vi.clearAllMocks(); auth.role = "admin"; });
 
 describe("Ver inscripción", () => {
-  it("muestra con las etiquetas del formulario todo lo que llenó, sin pedir más datos", async () => {
+  it("muestra con las etiquetas del formulario todo lo que llenó, que se pide al abrir", async () => {
     const dialog = await open(full);
     const expected: Record<string, string> = {
       "Nombre completo": "Ana Prueba", "Correo electrónico": "ana@example.com", Sexo: "Femenino",
@@ -56,7 +62,35 @@ describe("Ver inscripción", () => {
     expect(answer(dialog, "Fecha de registro")).toHaveTextContent("2026");
     expect(within(dialog).getByAltText("Foto de Ana Prueba")).toHaveAttribute("src", full.photo);
     expect(within(dialog).queryByText("No indicado")).toBeNull();
-    expect(api.get).toHaveBeenCalledTimes(1);
+    expect(api.get).toHaveBeenCalledTimes(2);
+  });
+
+  it("oculta lo que el backend no envía, sin darlo por vacío", async () => {
+    const {
+      medical_notes: _1, has_medical_insurance: _2, document_type: _3, document_id: _4, guardian_document_id: _5,
+      emergency_contact: _6, address: _7, ...basic
+    } = full;
+    const dialog = await open(basic as ApiPlayer);
+    for (const label of ["Información médica", "Descripción médica", "Dirección", "Número de documento", "N.º de doc. del acudiente", "Contacto de emergencia"]) {
+      expect(within(dialog).queryByText(label), label).toBeNull();
+    }
+    expect(dialog).not.toHaveTextContent(/No indicado|undefined/);
+  });
+
+  it("si la ficha no carga lo dice y permite reintentar", async () => {
+    let fail = true;
+    vi.mocked(api.get).mockImplementation(async (url) => {
+      if (url === "/players/p1/" && fail) throw new Error("red");
+      return { data: url === "/players/" ? { results: [full], next: null } : full };
+    });
+    render(<RegistrationsPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Ver inscripción de Ana Prueba" }));
+    const dialog = screen.getByRole("dialog");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("No se pudo cargar la inscripción");
+    expect(within(dialog).queryByText("No indicado")).toBeNull();
+    fail = false;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reintentar" }));
+    expect(await within(dialog).findByText("Alergia al polen")).toBeInTheDocument();
   });
 
   it("marca como «No indicado» cada campo opcional vacío", async () => {

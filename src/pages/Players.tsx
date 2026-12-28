@@ -107,9 +107,7 @@ export interface ApiPlayer {
   photo: string | null;
   phone_number: string;
   birth_date: string;
-  document_id: string;
   city: string;
-  guardian_name: string;
   status: "pending" | "confirmed" | "rejected";
   category: { id: string; name: string } | null;
   group: { id: string; name: string } | null;
@@ -117,8 +115,10 @@ export interface ApiPlayer {
   created_at: string;
   payment_standing?: ApiPaymentStanding | null;
   category_age_alert?: CategoryAgeAlert | null;
-  // Campos presentes en el detalle (`/players/{id}/`); opcionales para no
-  // depender de ellos en el listado.
+  // Opcionales: el backend solo envía los que le corresponden a cada rol, y el
+  // listado nunca trae la ficha completa. Ausente no es lo mismo que vacío.
+  document_id?: string;
+  guardian_name?: string;
   sex?: string;
   document_type?: string;
   address?: string;

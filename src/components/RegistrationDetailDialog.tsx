@@ -1,4 +1,4 @@
-import { useRef, type ComponentProps } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { CheckCircle2, ClipboardList, HeartPulse, Ruler, Trophy, User, Users, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -7,12 +7,18 @@ import {
   ageFrom, DOCUMENT_TYPE_LABELS, formatDate, formatDateTime, formatMeasure, labelOf, mapApiDetails,
   MODALITY_LABELS, RELATIONSHIP_LABELS, SEX_LABELS, STATUS_LABELS, yesNo,
 } from "@/lib/playerDetails";
-import type { ApiPlayer, PlayerDetails } from "@/pages/Players";
+import api from "@/lib/api";
+import type { ApiPlayer } from "@/pages/Players";
 
 const Item = (props: ComponentProps<typeof Field>) => <Field {...props} emptyText={props.emptyText ?? "No indicado"} />;
 
-/** Mismas secciones, orden y etiquetas que el formulario de registro (Login.tsx). */
-function RegistrationAnswers({ details: d }: { details: PlayerDetails }) {
+/**
+ * Mismas secciones, orden y etiquetas que el formulario de registro (Login.tsx).
+ * Lo que el backend no envía a este usuario se oculta: "No indicado" es solo
+ * para lo que el deportista dejó vacío.
+ */
+function RegistrationAnswers({ player }: { player: ApiPlayer }) {
+  const d = mapApiDetails(player);
   const age = ageFrom(d.birthDate);
 
   return (
@@ -34,11 +40,11 @@ function RegistrationAnswers({ details: d }: { details: PlayerDetails }) {
       <Section icon={User} title="Datos del deportista">
         <Item label="Fecha de nacimiento" value={formatDate(d.birthDate) + (age !== null ? ` (${age} años)` : "")} />
         <Item label="Sexo" value={labelOf(SEX_LABELS, d.sex)} />
-        <Item label="Tipo de documento" value={labelOf(DOCUMENT_TYPE_LABELS, d.documentType)} />
-        <Item label="Número de documento" value={d.documentId} />
+        {player.document_type !== undefined && <Item label="Tipo de documento" value={labelOf(DOCUMENT_TYPE_LABELS, d.documentType)} />}
+        {player.document_id !== undefined && <Item label="Número de documento" value={d.documentId} />}
         <Item label="Teléfono" value={d.phoneNumber} />
         <Item label="Ciudad" value={d.city} />
-        <Item label="Dirección" value={d.address} wide />
+        {player.address !== undefined && <Item label="Dirección" value={d.address} wide />}
       </Section>
 
       <Section icon={Ruler} title="Datos físicos">
@@ -63,19 +69,25 @@ function RegistrationAnswers({ details: d }: { details: PlayerDetails }) {
         <Item label="Nombre del acudiente" value={d.guardianName} wide />
         <Item label="Parentesco" value={labelOf(RELATIONSHIP_LABELS, d.guardianRelationship)} />
         <Item label="Teléfono del acudiente" value={d.guardianPhone} />
-        <Item label="Tipo de doc. del acudiente" value={labelOf(DOCUMENT_TYPE_LABELS, d.guardianDocumentType)} />
-        <Item label="N.º de doc. del acudiente" value={d.guardianDocumentId} />
+        {player.guardian_document_id !== undefined && (
+          <>
+            <Item label="Tipo de doc. del acudiente" value={labelOf(DOCUMENT_TYPE_LABELS, d.guardianDocumentType)} />
+            <Item label="N.º de doc. del acudiente" value={d.guardianDocumentId} />
+          </>
+        )}
         <Item label="Correo del acudiente" value={d.guardianEmail} wide />
-        <Item label="Contacto de emergencia" value={d.emergencyContact} wide />
+        {player.emergency_contact !== undefined && <Item label="Contacto de emergencia" value={d.emergencyContact} wide />}
       </Section>
 
-      <Section icon={HeartPulse} title="Información médica">
-        <Item label="¿Tiene seguro médico?" value={yesNo(d.hasMedicalInsurance)} />
-        <Item label="¿Ha tenido enfermedad / accidente?" value={yesNo(d.medicalHasIllnessOrAccident)} />
-        <Item label="¿Tiene enfermedad respiratoria?" value={yesNo(d.medicalHasRespiratoryDisease)} />
-        <Item label="¿Sano y apto para practicar deporte?" value={yesNo(d.medicalIsHealthyAndFit)} />
-        <Item label="Descripción médica" value={d.medicalNotes} wide />
-      </Section>
+      {player.medical_notes !== undefined && (
+        <Section icon={HeartPulse} title="Información médica">
+          <Item label="¿Tiene seguro médico?" value={yesNo(d.hasMedicalInsurance)} />
+          <Item label="¿Ha tenido enfermedad / accidente?" value={yesNo(d.medicalHasIllnessOrAccident)} />
+          <Item label="¿Tiene enfermedad respiratoria?" value={yesNo(d.medicalHasRespiratoryDisease)} />
+          <Item label="¿Sano y apto para practicar deporte?" value={yesNo(d.medicalIsHealthyAndFit)} />
+          <Item label="Descripción médica" value={d.medicalNotes} wide />
+        </Section>
+      )}
     </div>
   );
 }
@@ -87,10 +99,26 @@ interface Props {
   onReject: (registration: ApiPlayer) => void;
 }
 
-/** Solo lectura: todo lo que el deportista llenó al registrarse. El listado ya trae estos datos. */
+/** Solo lectura: todo lo que el deportista llenó al registrarse. El listado no trae la ficha completa: se pide al abrir. */
 export function RegistrationDetailDialog({ registration, onClose, onConfirm, onReject }: Props) {
   // Sin `DialogTrigger`, Radix no devuelve el foco al botón que abrió el detalle.
   const openerRef = useRef<HTMLElement | null>(null);
+  const id = registration?.id;
+  const [player, setPlayer] = useState<ApiPlayer | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    setPlayer(null);
+    setFailed(false);
+    if (!id) return;
+    let cancelled = false;
+    api
+      .get<ApiPlayer>(`/players/${id}/`)
+      .then(({ data }) => { if (!cancelled) setPlayer(data); })
+      .catch(() => { if (!cancelled) setFailed(true); });
+    return () => { cancelled = true; };
+  }, [id, attempt]);
 
   return (
     <Dialog open={!!registration} onOpenChange={(open) => !open && onClose()}>
@@ -115,7 +143,16 @@ export function RegistrationDetailDialog({ registration, onClose, onConfirm, onR
               tabIndex={0}
               className="min-h-0 flex-1 overflow-y-auto p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-6"
             >
-              <RegistrationAnswers details={mapApiDetails(registration)} />
+              {player ? (
+                <RegistrationAnswers player={player} />
+              ) : failed ? (
+                <p role="alert" className="py-6 text-center text-sm text-muted-foreground">
+                  No se pudo cargar la inscripción.{" "}
+                  <button type="button" className="underline" onClick={() => setAttempt((n) => n + 1)}>Reintentar</button>
+                </p>
+              ) : (
+                <p className="py-6 text-center text-sm text-muted-foreground">Cargando inscripción...</p>
+              )}
             </div>
             <div className="flex flex-wrap gap-2 border-t border-border p-4 sm:justify-end sm:px-6">
               {registration.status === "pending" && (
