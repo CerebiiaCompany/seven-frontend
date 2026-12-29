@@ -6,7 +6,6 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Progress } from "@/components/ui/progress";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -14,7 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { toast } from "@/hooks/use-toast";
 import {
   Trophy, Calendar, MessageSquare, Bell, CreditCard,
-  Star, Target, Activity, ChevronRight, CheckCircle2, Clock, Plus, Trash2, Loader2, MapPin,
+  Star, Activity, ChevronRight, CheckCircle2, Clock, Plus, Loader2, MapPin,
   AlertTriangle, ExternalLink, UserCheck, UserX, GraduationCap
 } from "lucide-react";
 import api from "@/lib/api";
@@ -22,6 +21,7 @@ import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
 import { BirthdayCelebration, BirthdayChip } from "@/components/BirthdayCelebration";
 import { MyEvolution } from "@/components/player/MyEvolution";
+import { MyGoals } from "@/components/player/MyGoals";
 import { MyObservations } from "@/components/player/MyObservations";
 import { MyPsychologicalEvaluation } from "@/components/PsychologicalTests";
 import { NotificationItem, NotificationsDialog, UnreadBadge } from "@/components/Notifications";
@@ -87,8 +87,6 @@ function eventTime(iso: string) {
 function eventFullDate(iso: string) {
   return new Date(iso).toLocaleDateString("es-CO", { weekday: "long", day: "numeric", month: "long" });
 }
-
-type Goal = { label: string; current: number; total: number };
 
 type PaymentState = "al_dia" | "pendiente" | "atrasado" | "por_activar";
 
@@ -188,12 +186,6 @@ interface TrainingCommentDto {
   text: string;
   created_at: string;
 }
-
-const initialGoals: Goal[] = [
-  { label: "Goles", current: 4, total: 5 },
-  { label: "Entrenamientos", current: 12, total: 14 },
-  { label: "Pases completados", current: 87, total: 100 },
-];
 
 /** Lo que se muestra como pendiente en "Estado de pago": las mensualidades juntas y cada cobro aparte. */
 interface PendingItem {
@@ -485,11 +477,6 @@ export default function Family() {
     }
   };
 
-  const [goals, setGoals] = useState<Goal[]>(initialGoals);
-
-  const [goalOpen, setGoalOpen] = useState(false);
-  const [newGoal, setNewGoal] = useState({ label: "", current: "0", total: "" });
-
   const [matchStats, setMatchStats] = useState<PlayerMatchStat[]>([]);
   const [matchStatsLoading, setMatchStatsLoading] = useState(true);
   const [selectedMatchStat, setSelectedMatchStat] = useState<PlayerMatchStat | null>(null);
@@ -553,25 +540,6 @@ export default function Family() {
   };
 
   const selectedMatch = availableMatches.find((e) => e.id === newMatch.training_session_id) || null;
-
-  const handleAddGoal = () => {
-    if (!newGoal.label.trim() || !newGoal.total) {
-      toast({ title: "Campos incompletos", description: "Indica un nombre y meta.", variant: "destructive" });
-      return;
-    }
-    setGoals([...goals, {
-      label: newGoal.label.trim(),
-      current: Number(newGoal.current) || 0,
-      total: Number(newGoal.total),
-    }]);
-    setNewGoal({ label: "", current: "0", total: "" });
-    setGoalOpen(false);
-    toast({ title: "Objetivo añadido", description: `"${newGoal.label}" registrado.` });
-  };
-
-  const handleRemoveGoal = (idx: number) => {
-    setGoals(goals.filter((_, i) => i !== idx));
-  };
 
   const resetMatchForm = () => {
     setNewMatch({ training_session_id: "", scoreFor: "", scoreAgainst: "", goals: "0", assists: "0", rating: "7.0" });
@@ -800,39 +768,7 @@ export default function Family() {
                   <MyPsychologicalEvaluation />
                 </Card>
 
-                <Card className="p-6">
-                  <div className="flex items-center justify-between mb-4">
-                    <h3 className="font-semibold flex items-center gap-2">
-                      <Target className="w-4 h-4 text-primary" /> Objetivos del mes
-                    </h3>
-                    <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setGoalOpen(true)}>
-                      <Plus className="w-3.5 h-3.5" /> Registrar objetivo
-                    </Button>
-                  </div>
-                  <div className="space-y-4">
-                    {goals.length === 0 && (
-                      <p className="text-sm text-muted-foreground text-center py-4">Aún no hay objetivos registrados.</p>
-                    )}
-                    {goals.map((g, idx) => (
-                      <div key={idx} className="group">
-                        <div className="flex justify-between items-center text-sm mb-1.5">
-                          <span className="font-medium">{g.label}</span>
-                          <div className="flex items-center gap-2">
-                            <span className="text-muted-foreground">{g.current} / {g.total}</span>
-                            <button
-                              onClick={() => handleRemoveGoal(idx)}
-                              className="opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-destructive"
-                              aria-label="Eliminar objetivo"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                        <Progress value={Math.min((g.current / g.total) * 100, 100)} />
-                      </div>
-                    ))}
-                  </div>
-                </Card>
+                <MyGoals />
               </TabsContent>
 
               <TabsContent value="matches">
@@ -1174,54 +1110,6 @@ export default function Family() {
               ))}
             </div>
           )}
-        </DialogContent>
-      </Dialog>
-
-      {/* Goal Dialog */}
-      <Dialog open={goalOpen} onOpenChange={setGoalOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Registrar objetivo del mes</DialogTitle>
-            <DialogDescription>Define un objetivo medible y su meta para el mes.</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="goal-label">Objetivo</Label>
-              <Input
-                id="goal-label"
-                placeholder="Ej. Tiros al arco"
-                value={newGoal.label}
-                onChange={(e) => setNewGoal({ ...newGoal, label: e.target.value })}
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-2">
-                <Label htmlFor="goal-current">Actual</Label>
-                <Input
-                  id="goal-current"
-                  type="number"
-                  min="0"
-                  value={newGoal.current}
-                  onChange={(e) => setNewGoal({ ...newGoal, current: e.target.value })}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="goal-total">Meta</Label>
-                <Input
-                  id="goal-total"
-                  type="number"
-                  min="1"
-                  placeholder="10"
-                  value={newGoal.total}
-                  onChange={(e) => setNewGoal({ ...newGoal, total: e.target.value })}
-                />
-              </div>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setGoalOpen(false)}>Cancelar</Button>
-            <Button onClick={handleAddGoal}>Guardar objetivo</Button>
-          </DialogFooter>
         </DialogContent>
       </Dialog>
 

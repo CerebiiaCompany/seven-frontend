@@ -113,3 +113,12 @@ describe("estado de pago", () => {
     await waitFor(() => expect(api.post).toHaveBeenCalledWith("/payments/me/checkout/", undefined));
   });
 });
+
+it("los objetivos son los del servidor, sin ninguno de ejemplo", async () => {
+  await open();
+  fireEvent.mouseDown(screen.getByRole("tab", { name: /Progreso/ }));
+  expect(await screen.findByText("Objetivos del mes")).toBeInTheDocument();
+  expect(await screen.findByText("No se pudieron cargar tus objetivos.")).toBeInTheDocument();
+  expect(screen.queryByText("4 / 5")).not.toBeInTheDocument();
+  expect(screen.queryByText("Pases completados")).not.toBeInTheDocument();
+});
