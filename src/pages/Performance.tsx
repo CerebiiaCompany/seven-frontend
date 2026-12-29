@@ -34,55 +34,61 @@ const teamLabel = (item: { category: string | null; group: string | null }) =>
 const initials = (name: string) =>
   name.split(" ").filter(Boolean).slice(0, 2).map((word) => word[0].toUpperCase()).join("");
 
-function Empty({ children, height }: { children: React.ReactNode; height?: number }) {
+function Empty({ children }: { children: React.ReactNode }) {
+  return <p className="flex items-center justify-center px-5 py-10 text-center text-sm text-muted-foreground">{children}</p>;
+}
+
+/** La gráfica siempre se dibuja; si no hay datos, `emptyMessage` lo dice encima. */
+function ChartFrame({ emptyMessage, children }: { emptyMessage: string | false; children: React.ReactElement }) {
   return (
-    <p className="flex items-center justify-center px-5 py-10 text-center text-sm text-muted-foreground" style={{ height }}>
-      {children}
-    </p>
+    <div className="relative">
+      <ResponsiveContainer width="100%" height={CHART_HEIGHT}>{children}</ResponsiveContainer>
+      {emptyMessage && (
+        <div className="pointer-events-none absolute inset-x-0 top-0 bottom-12 flex items-center justify-center pl-10 pr-2">
+          <p className="rounded-md bg-card px-3 py-1.5 text-center text-xs text-muted-foreground">{emptyMessage}</p>
+        </div>
+      )}
+    </div>
   );
 }
 
 function PillarsChart({ data }: { data: TeamPerformance }) {
   const { current, previous } = data.pillars;
-  if (!hasScores(current) && !hasScores(previous)) {
-    return <Empty height={CHART_HEIGHT}>Aún no hay calificaciones registradas</Empty>;
-  }
+  const empty = !hasScores(current) && !hasScores(previous);
   const rows = PILLARS.map((p) => ({
     // Lo que no se ha calificado se ve como "—", no como un cero.
-    name: current[p.key] === null ? `${p.name} —` : p.name,
+    name: current[p.key] === null && !empty ? `${p.name} —` : p.name,
     current: current[p.key],
     previous: previous[p.key],
   }));
   return (
-    <ResponsiveContainer width="100%" height={CHART_HEIGHT}>
+    <ChartFrame emptyMessage={empty && "Aún no hay calificaciones registradas"}>
       <BarChart data={rows} margin={{ left: -20, right: 8 }}>
         <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
         <XAxis dataKey="name" tick={axisTick} />
         <YAxis domain={[0, data.score.scale_max]} ticks={SCORE_TICKS} tick={axisTick} />
-        <Tooltip contentStyle={tooltipStyle} cursor={{ fill: "hsl(var(--muted) / 0.4)" }} formatter={tooltipValue} />
+        {!empty && <Tooltip contentStyle={tooltipStyle} cursor={{ fill: "hsl(var(--muted) / 0.4)" }} formatter={tooltipValue} />}
         <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 11 }} />
         <Bar dataKey="previous" name="Al inicio del período" fill="hsl(var(--kpi-amber))" radius={[4, 4, 0, 0]} maxBarSize={36} />
         <Bar dataKey="current" name="Hoy" fill="hsl(var(--primary))" radius={[4, 4, 0, 0]} maxBarSize={36} />
       </BarChart>
-    </ResponsiveContainer>
+    </ChartFrame>
   );
 }
 
 function EvolutionChart({ data }: { data: TeamPerformance }) {
-  if (!data.evolution.some(hasScores)) {
-    return <Empty height={CHART_HEIGHT}>Aún no hay calificaciones en estas semanas</Empty>;
-  }
+  const empty = !data.evolution.some(hasScores);
   const rows = data.evolution.map((point) => ({
     ...point,
     label: format(new Date(`${point.date}T00:00:00`), "d MMM", { locale: es }),
   }));
   return (
-    <ResponsiveContainer width="100%" height={CHART_HEIGHT}>
+    <ChartFrame emptyMessage={empty && "Aún no hay calificaciones en estas semanas"}>
       <AreaChart data={rows} margin={{ left: -20, right: 8 }}>
         <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
         <XAxis dataKey="label" tick={axisTick} />
         <YAxis domain={[0, data.score.scale_max]} ticks={SCORE_TICKS} tick={axisTick} />
-        <Tooltip contentStyle={tooltipStyle} formatter={tooltipValue} />
+        {!empty && <Tooltip contentStyle={tooltipStyle} formatter={tooltipValue} />}
         <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 11 }} />
         {PILLARS.map((p) => (
           <Area
@@ -92,7 +98,7 @@ function EvolutionChart({ data }: { data: TeamPerformance }) {
           />
         ))}
       </AreaChart>
-    </ResponsiveContainer>
+    </ChartFrame>
   );
 }
 

@@ -74,6 +74,7 @@ describe("Rendimiento", () => {
     expect(container.querySelectorAll(".recharts-area-dot")).toHaveLength(2);
     expect(container.querySelectorAll(".recharts-bar-rectangle path")).toHaveLength(3);
     expect(screen.getByText("Física —")).toBeInTheDocument();
+    expect(screen.queryByText(/Aún no hay calificaciones/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Posesión|Tiros|Liga|Goles/)).not.toBeInTheDocument();
   });
 
@@ -101,13 +102,27 @@ describe("Rendimiento", () => {
     expect(screen.getByText("Se muestran los 2 más recientes de 25")).toBeInTheDocument();
   });
 
-  it("sin datos lo dice, sin inventar cifras", async () => {
+  it("sin datos dibuja las gráficas vacías, sin inventar cifras", async () => {
     respond(empty);
     const { container } = show();
     expect(await screen.findAllByText("Sin datos")).toHaveLength(3);
     expect(screen.getByText("Aún no hay calificaciones registradas")).toBeInTheDocument();
     expect(screen.getByText("Aún no hay calificaciones en estas semanas")).toBeInTheDocument();
-    expect(container.querySelector(".recharts-wrapper")).toBeNull();
+    const charts = [...container.querySelectorAll(".recharts-wrapper")];
+    expect(charts).toHaveLength(2);
+    const ticks = (chart: Element, axis: "xAxis" | "yAxis") =>
+      [...chart.querySelectorAll(`.${axis} .recharts-cartesian-axis-tick-value`)].map((tick) => tick.textContent);
+    charts.forEach((chart) => {
+      expect(ticks(chart, "yAxis")).toEqual(["0", "2", "4", "6", "8", "10"]);
+      expect(chart.querySelectorAll(".recharts-cartesian-grid-horizontal line").length).toBeGreaterThanOrEqual(6);
+      expect(chart.querySelector(".recharts-tooltip-wrapper")).toBeNull();
+    });
+    expect(ticks(charts[0], "xAxis")).toEqual(["Técnica", "Táctica", "Física"]);
+    expect(ticks(charts[1], "xAxis")).toEqual(
+      ["15 oct", "22 oct", "29 oct", "5 nov", "12 nov", "19 nov", "26 nov", "3 dic"]);
+    expect([...container.querySelectorAll(".recharts-legend-item-text")].map((item) => item.textContent)).toEqual(
+      ["Al inicio del período", "Hoy", "Técnica", "Táctica", "Física"]);
+    expect(container.querySelectorAll(".recharts-bar-rectangle path, .recharts-area-dot, .recharts-area path[d]")).toHaveLength(0);
     openTab("Individual");
     expect(await screen.findByText("Aún no hay deportistas calificados")).toBeInTheDocument();
     openTab("Partidos");
