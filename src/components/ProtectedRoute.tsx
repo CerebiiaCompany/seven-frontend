@@ -1,10 +1,11 @@
 import { Navigate, useLocation } from "react-router-dom";
 import { LoaderCircle } from "lucide-react";
+import { ConnectionError } from "@/components/ConnectionError";
 import { useAuth } from "@/contexts/AuthContext";
 import { canAccessPath, homePathFor } from "@/lib/access";
 
 export function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { user, loading } = useAuth();
+  const { user, loading, connectionError } = useAuth();
   const location = useLocation();
 
   if (loading) {
@@ -18,6 +19,8 @@ export function ProtectedRoute({ children }: { children: React.ReactNode }) {
       </div>
     );
   }
+
+  if (!user && connectionError) return <ConnectionError />;
 
   if (!user) {
     return <Navigate to="/login" replace state={{ from: location.pathname }} />;

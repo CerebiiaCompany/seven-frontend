@@ -4,6 +4,7 @@ import { isAxiosError } from "axios";
 import { toast } from "sonner";
 import { LoaderCircle, LogOut } from "lucide-react";
 import { AuthBrand } from "@/components/AuthBrand";
+import { ConnectionError } from "@/components/ConnectionError";
 import { Button } from "@/components/ui/button";
 import { PasswordField } from "@/components/PasswordField";
 import { PasswordRequirementsChecklist } from "@/components/PasswordRequirementsChecklist";
@@ -129,7 +130,7 @@ function ChangePasswordForm() {
  * entre sesiones, cierres de navegador y recargas de página.
  */
 export default function ChangePassword() {
-  const { user, loading } = useAuth();
+  const { user, loading, connectionError } = useAuth();
 
   if (loading) {
     return (
@@ -139,6 +140,7 @@ export default function ChangePassword() {
     );
   }
 
+  if (!user && connectionError) return <ConnectionError />;
   if (!user) return <Navigate to="/login" replace />;
 
   // Ya cambió la contraseña (o nunca la necesitó): este módulo no debe
