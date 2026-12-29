@@ -2,6 +2,10 @@ import { useEffect, useState } from "react";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { ListPagination } from "@/components/ListPagination";
 import { motion } from "framer-motion";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -65,6 +69,8 @@ const Forms = () => {
   const [loading, setLoading] = useState(true);
   const [openCreate, setOpenCreate] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [formToDelete, setFormToDelete] = useState<FormDef | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [viewSub, setViewSub] = useState<Submission | null>(null);
   const [activeFormId, setActiveFormId] = useState<string>("all");
 
@@ -136,12 +142,17 @@ const Forms = () => {
   };
 
   const deleteForm = async (id: string) => {
+    if (deleting) return;
+    setDeleting(true);
     try {
       await apiDeleteForm(id);
       setForms((prev) => prev.filter((f) => f.id !== id));
       if (activeFormId === id) setActiveFormId("all");
+      setFormToDelete(null);
     } catch {
       toast({ title: "No se pudo eliminar el formulario", variant: "destructive" });
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -270,9 +281,9 @@ const Forms = () => {
                     </p>
                   </div>
                   <div className="flex gap-2">
-                    <Button variant="outline" size="sm" onClick={() => copyLink(f.id)}><Copy className="w-3.5 h-3.5" />Copiar link</Button>
-                    <Button variant="outline" size="sm" onClick={() => window.open(`/register/${f.id}`, "_blank")}><Eye className="w-3.5 h-3.5" />Vista previa</Button>
-                    <Button variant="ghost" size="icon" onClick={() => deleteForm(f.id)}><Trash2 className="w-4 h-4 text-destructive" /></Button>
+                    <Button variant="outline" size="sm" aria-label={`Copiar link de ${f.title}`} onClick={() => copyLink(f.id)}><Copy className="w-3.5 h-3.5" />Copiar link</Button>
+                    <Button variant="outline" size="sm" aria-label={`Vista previa de ${f.title}`} onClick={() => window.open(`/register/${f.id}`, "_blank")}><Eye className="w-3.5 h-3.5" />Vista previa</Button>
+                    <Button variant="ghost" size="icon" aria-label={`Eliminar ${f.title}`} title="Eliminar" onClick={() => setFormToDelete(f)}><Trash2 className="w-4 h-4 text-destructive" /></Button>
                   </div>
                 </motion.div>
               );
@@ -321,6 +332,32 @@ const Forms = () => {
           </TabsContent>
         </Tabs>
         )}
+
+        <AlertDialog open={!!formToDelete} onOpenChange={(o) => !o && !deleting && setFormToDelete(null)}>
+          {formToDelete && (
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle className="[overflow-wrap:anywhere]">¿Eliminar "{formToDelete.title}"?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  El enlace público dejará de funcionar y nadie más podrá inscribirse con él. Las inscripciones
+                  recibidas se conservan. Esta acción no se puede deshacer.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel disabled={deleting}>Cancelar</AlertDialogCancel>
+                <AlertDialogAction
+                  disabled={deleting}
+                  onClick={(e) => {
+                    e.preventDefault(); // se cierra al terminar, no al pulsar
+                    deleteForm(formToDelete.id);
+                  }}
+                >
+                  {deleting ? "Eliminando..." : "Eliminar"}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          )}
+        </AlertDialog>
 
         <Dialog open={!!viewSub} onOpenChange={(o) => !o && setViewSub(null)}>
           <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
