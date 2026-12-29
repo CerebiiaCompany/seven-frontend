@@ -1,4 +1,6 @@
 import axios, { type AxiosRequestConfig, type InternalAxiosRequestConfig } from "axios";
+import { clearPlayerData } from "@/lib/playerCache";
+import { queryClient } from "@/lib/queryClient";
 
 // ---------------------------------------------------------------------------
 // Claves de localStorage
@@ -125,13 +127,21 @@ api.interceptors.response.use(
 // ---------------------------------------------------------------------------
 // Helpers de sesión
 // ---------------------------------------------------------------------------
+/** Al salir o entrar no queda nada de la cuenta anterior, ni en memoria ni en el navegador. */
+function clearAccountData() {
+  clearPlayerData();
+  queryClient.clear();
+}
+
 export function clearSession() {
+  clearAccountData();
   localStorage.removeItem(TOKEN_KEYS.access);
   localStorage.removeItem(TOKEN_KEYS.refresh);
   localStorage.removeItem(TOKEN_KEYS.user);
 }
 
 export function saveSession(access: string, refresh: string, user: object) {
+  clearAccountData();
   localStorage.setItem(TOKEN_KEYS.access, access);
   localStorage.setItem(TOKEN_KEYS.refresh, refresh);
   localStorage.setItem(TOKEN_KEYS.user, JSON.stringify(user));

@@ -16,6 +16,7 @@ import { PlayerStandingBadge, type PlayerStanding } from "@/components/PlayerSta
 import { useAuth } from "@/contexts/AuthContext";
 import { usePagination } from "@/hooks/use-pagination";
 import api from "@/lib/api";
+import { playerCacheWriter } from "@/lib/playerCache";
 import { outOfRange, type CategoryAgeAlert, type OutOfRangePlayer } from "@/lib/categoryAge";
 import { fetchAllPages } from "@/lib/pagination";
 import { mapApiDetails } from "@/lib/playerDetails";
@@ -145,33 +146,6 @@ export interface ApiPlayer {
   reviewed_at?: string | null;
 }
 
-// Caché local (por id de backend) para que PlayerProfile.tsx pueda resolver
-// un deportista por id sin repetir el fetch. Se alimenta desde esta página.
-const STORAGE_KEY = "sf_players";
-export const PLAYERS_STORAGE_KEY = STORAGE_KEY;
-
-export const loadPlayers = (): Player[] => {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed: unknown = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed.filter((p): p is Player => Boolean(p?.id));
-    }
-  } catch { /* ignore */ }
-  return [];
-};
-
-// La ficha de inscripción (`details`) nunca se persiste en localStorage, ni el
-// aviso de edad: depende de quién lo mira y de la fecha.
-const savePlayers = (players: Player[]) =>
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(players.map(({ details: _details, ageAlert: _ageAlert, ...rest }) => rest)));
-
-const cachePlayers = (fetched: Player[]) => {
-  const merged = new Map(loadPlayers().map((p) => [p.id, p]));
-  fetched.forEach((p) => merged.set(p.id, p));
-  savePlayers(Array.from(merged.values()));
-};
-
 export const playerProfilePath = (player: Pick<Player, "id" | "slug">) =>
   `/players/${player.slug || player.id}`;
 
@@ -213,9 +187,9 @@ const mapApiPlayer = (r: ApiPlayer): Player => ({
 export const isInactivePlayer = (p: Pick<Player, "standing">) => p.standing === "inactive";
 
 /** Deportista con su ficha completa, a partir de la respuesta de detalle. */
-export const playerFromDetail = (data: ApiPlayer): Player => {
+export const playerFromDetail = (data: ApiPlayer, remember = playerCacheWriter()): Player => {
   const player = mapApiPlayer(data);
-  cachePlayers([player]);
+  remember([player]);
   return { ...player, details: mapApiDetails(data) };
 };
 
@@ -223,8 +197,9 @@ export const playerFromDetail = (data: ApiPlayer): Player => {
 // antes por el listado): así /players/:slug (o un UUID antiguo) funciona también en un refresh
 // o al llegar por link directo.
 export const fetchPlayer = async (idOrSlug: string): Promise<Player> => {
+  const remember = playerCacheWriter();
   const { data } = await api.get<ApiPlayer>(`/players/${encodeURIComponent(idOrSlug)}/`);
-  return playerFromDetail(data);
+  return playerFromDetail(data, remember);
 };
 
 type StandingFilter = "active" | "inactive";
@@ -261,6 +236,7 @@ const Players = () => {
   const [loaded, setLoaded] = useState(false);
   const [denied, setDenied] = useState(false);
   const lastRequest = useRef(0);
+  const [remember] = useState(playerCacheWriter);
   const navigate = useNavigate();
   const { search: pageQuery } = useLocation();
 
@@ -286,7 +262,7 @@ const Players = () => {
       setDenied(false);
       setPlayers(mapped);
       setLoaded(true);
-      cachePlayers(mapped);
+      remember(mapped);
     } catch (error) {
       if (request === lastRequest.current && isAxiosError(error) && error.response?.status === 403) {
         setDenied(true);
@@ -294,7 +270,7 @@ const Players = () => {
     } finally {
       if (request === lastRequest.current) setLoading(false);
     }
-  }, [selectedCategories]);
+  }, [selectedCategories, remember]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -329,7 +305,7 @@ const Players = () => {
     // Con un filtro de categoría, quien se cambió a otra sale del listado.
     const visible = selectedCategories.length === 0 || selectedCategories.includes(updated.category);
     setPlayers((prev) => prev.flatMap((p) => (p.id !== updated.id ? [p] : visible ? [updated] : [])));
-    cachePlayers([updated]);
+    remember([updated]);
     loadCategories();
   };
 
